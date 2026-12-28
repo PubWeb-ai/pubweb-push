@@ -1,0 +1,19 @@
+# Swift Package Manager and Xcode
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# Android and Gradle (local.properties holds the machine's own SDK path: never publish it)
+local.properties
+.gradle/
+.kotlin/
+**/build/
+.idea/
+*.iml
+captures/
+
+# A library does not pin its dependencies for the apps that use it.
+Package.resolved
