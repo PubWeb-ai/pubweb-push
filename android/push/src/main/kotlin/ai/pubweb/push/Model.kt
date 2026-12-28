@@ -1,6 +1,6 @@
 package ai.pubweb.push
 
-internal const val SDK_VERSION = "0.2.0"
+internal const val SDK_VERSION = "0.2.1"
 
 /**
  * The channel the library draws on when the app names none or the one it names does not exist. Made at the first push it
@@ -106,6 +106,8 @@ internal data class Notice(
     val openActivity: Class<*>?,
     /** The push's `pw`, which the tap carries to that Activity. */
     val push: Push,
+    /** [TapProof] of [push], carried with it; null when no key could be kept (the tap then counts nothing). */
+    val proof: String?,
 )
 
 internal fun interface Cancellable {

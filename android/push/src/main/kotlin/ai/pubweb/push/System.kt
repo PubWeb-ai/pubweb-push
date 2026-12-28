@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.StrictMode
 import android.os.UserManager
 import android.util.Log
 import androidx.lifecycle.Lifecycle
@@ -53,6 +54,9 @@ internal interface PushSystem {
     /** An Activity of the app's own package views [link]. */
     fun viewsLink(link: String): Boolean
 
+    /** [task] reads a small file on the caller's thread, which may be the main one, without the app's StrictMode objecting. */
+    fun <T> readingDisk(task: () -> T): T
+
     fun log(line: String)
 
     /** The phone was unlocked since it started: the library's folder can be read. */
@@ -65,6 +69,9 @@ internal object TapExtras {
     const val DELIVERY = "ai.pubweb.push.d"
     const val SIGNATURE = "ai.pubweb.push.t"
     const val LINK = "ai.pubweb.push.l"
+
+    /** [TapProof] of the four above: only the library can make it. */
+    const val PROOF = "ai.pubweb.push.proof"
 
     /** Set on the Intent once `notificationOpened` read it: a recreated Activity gets the same Intent back. */
     const val READ = "ai.pubweb.push.read"
@@ -169,6 +176,7 @@ internal class AndroidSystem(private val context: Context) : PushSystem {
         push.campaign?.let { intent.putExtra(TapExtras.CAMPAIGN, it) }
         push.signature?.let { intent.putExtra(TapExtras.SIGNATURE, it) }
         push.link?.let { intent.putExtra(TapExtras.LINK, it) }
+        notice.proof?.let { intent.putExtra(TapExtras.PROOF, it) }
         // One per delivery: the extras do not tell two PendingIntents apart, the request code does.
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         return PendingIntent.getActivity(context, push.delivery.hashCode(), intent, flags)
@@ -188,6 +196,15 @@ internal class AndroidSystem(private val context: Context) : PushSystem {
 
     @TargetApi(26)
     private fun adaptive(image: Drawable): Boolean = image is AdaptiveIconDrawable
+
+    override fun <T> readingDisk(task: () -> T): T {
+        val policy = StrictMode.allowThreadDiskReads()
+        try {
+            return task()
+        } finally {
+            StrictMode.setThreadPolicy(policy)
+        }
+    }
 
     override fun viewsLink(link: String): Boolean = try {
         val view = Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(context.packageName)

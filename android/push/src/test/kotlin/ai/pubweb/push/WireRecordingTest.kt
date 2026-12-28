@@ -25,9 +25,9 @@ class WireRecordingTest {
         engine.setConsent(true)
         engine.configure(PubWebPush.Options())
         engine.setAddress(FID, fid = true)
-        assertEquals(true, engine.handle(lab.message()))
-        val tap = lab.system.notices.single().push
-        engine.notificationOpened(tap)
+        assertEquals(true, engine.handle(lab.message(l = "https://example.test/promo")))
+        val notice = lab.system.notices.single()
+        assertEquals("https://example.test/promo", engine.notificationOpened(notice.push, notice.proof))
         engine.pushOptOut()
         val batch = analytics.batch()
 
@@ -36,7 +36,7 @@ class WireRecordingTest {
         assertEquals(
             """{"k":"$KEY","v":1,"install_id":"$install","platform":"android","provider":"fcm","address_type":"fcm_fid",""" +
                 """"address":"$FID","permission":"authorized","marketing_consent":true,"app_version":"3.4.1",""" +
-                """"sdk_version":"0.2.0","os_version":"14","locale":"pt-BR","timezone":"America/Sao_Paulo",""" +
+                """"sdk_version":"0.2.1","os_version":"14","locale":"pt-BR","timezone":"America/Sao_Paulo",""" +
                 """"device_type":"phone"}""",
             calls[0].body,
         )

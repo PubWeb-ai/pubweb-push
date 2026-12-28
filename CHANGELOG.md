@@ -27,6 +27,22 @@ Each platform has its own version. The first public release is iOS 0.2.0 (Swift 
 
 ## Android
 
+### 0.2.1
+
+**Security**
+
+- Fixed: a made-up tap could count as an open and return a link (CWE-940, CWE-926). The Activity a tap opens is usually
+  exported, so any app on the phone could start it with the extras of a PubWeb tap: `notificationOpened` counted that
+  open and returned its link, which the app might open. Each notification the library draws now carries a proof of its
+  push's values, an HMAC-SHA256 with a key of 32 random bytes the library makes on the device at the first notification
+  it draws (`tap_key`, in `noBackupFilesDir`, never in backups, never sent). `notificationOpened` counts and returns a
+  link, and `isPubWebNotification(intent)` answers true, only when the proof matches (compared in constant time); for
+  any other Intent they count nothing and return null and false. The proof needs no state per notification, so a tap
+  still counts after the process that drew it ended, and on a restored Activity.
+- The link is the campaign's: the README now says to check its host against the app's own list before opening it in a
+  WebView or the app's own navigation.
+- A notification that 0.2.0 drew before the update has no proof: its tap opens the app and counts nothing.
+
 ### 0.2.0
 
 - The library draws every PubWeb notification itself: `PubWebPush.handle(context, message)` from the app's own

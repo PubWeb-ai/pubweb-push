@@ -41,6 +41,9 @@ internal class PushEngine(
     /** Set on the thread of the first configure(), so that a push drawn right after `Application.onCreate` has them. */
     @Volatile private var options = PubWebPush.Options()
 
+    /** `tap_key` once read or made in this process: it never changes after that. */
+    @Volatile private var tapKey: ByteArray? = null
+
     // On work.
 
     private var configured = false
@@ -145,6 +148,8 @@ internal class PushEngine(
         if (configured) return
         configured = true
         synchronized(gate) { isConfigured = true }
+        // Read now, off the main thread, for the tap that may open an Activity next. Made only at the first push drawn.
+        key(create = false)
         when {
             !compatible -> logOnce(INCOMPATIBLE)
             !providerOk -> logOnce(PROVIDER_MISSING)
@@ -177,10 +182,21 @@ internal class PushEngine(
     }
 
     /**
-     * The tap's values, on the caller's thread: the link comes back at once, and the open is counted on [work], once per
-     * delivery in this process.
+     * The tap on a notification this library drew on this device: [proof] is the one it put in the tap. On the caller's
+     * thread, usually the main one: `tap_key` is in memory from configure on, and read here only when it was not yet.
      */
-    fun notificationOpened(push: Push): String? {
+    fun isTap(push: Push, proof: String?): Boolean {
+        val key = tapKey ?: system.readingDisk { key(create = false) } ?: return false
+        return TapProof.matches(key, push, proof)
+    }
+
+    /**
+     * The tap's values, on the caller's thread: the link comes back at once, and the open is counted on [work], once per
+     * delivery in this process. A tap whose [proof] does not match (an Intent another app made up) counts nothing and gives
+     * no link.
+     */
+    fun notificationOpened(push: Push, proof: String?): String? {
+        if (!isTap(push, proof)) return null
         val link = push.url { system.viewsLink(it) }
         val campaign = push.campaign
         val signature = push.signature
@@ -416,8 +432,13 @@ internal class PushEngine(
         if (Permission.of(system.platform(options.channelId), asked = true) != Permission.AUTHORIZED) return
         // Its own channel only now, with notifications allowed: made earlier, it could bring up the system question.
         val channel = options.channelId?.takeIf { system.channelExists(it) } ?: OWN_CHANNEL_ID.also { system.makeOwnChannel() }
-        system.notify(Notice(channel, title, body, options.smallIcon, options.color, options.openActivity, push))
+        // Without a key (the folder cannot be written) the notification still shows; its tap opens the app and counts nothing.
+        val proof = key(create = true)?.let { TapProof.sign(it, push) }
+        system.notify(Notice(channel, title, body, options.smallIcon, options.color, options.openActivity, push, proof))
     }
+
+    /** `tap_key`, kept in memory once read; [create] makes it when there is none. */
+    private fun key(create: Boolean): ByteArray? = tapKey ?: files.tapKey(create)?.also { tapKey = it }
 
     /**
      * Neither opt-out is in force, as any process can tell (contract, Opt-out): this process's own pushOptOut() or

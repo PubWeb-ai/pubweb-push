@@ -37,8 +37,9 @@ when the person opts out, draws a PubWeb push (Android), and reports a tap on on
 - `install_id`: the analytics install id (analytics `CONTRACT.md`, Identity). This library mints none.
 - The address. iOS: the APNs device token as lowercase hex, two characters per byte. Android: the FCM registration
   token or the Firebase installation id (FID), as Firebase gives it. It is opaque: the library never checks its length
-  or format. PubWeb accepts an FCM address only as printable ASCII with no spaces, at most 2,048 bytes (Firebase's
-  addresses are), and refuses any other with 422 (Answers).
+  or format. PubWeb takes an APNs token of 16 to 128 bytes (32 to 256 lowercase hex characters) and an FCM address of 1
+  to 2,048 printable ASCII characters (`!` to `~`, so no space; Firebase's addresses are), and refuses any other with
+  422 `bad_address` (Answers).
   Once a process has seen an FID, a later registration token is ignored.
 - The address lives in memory only and is asked for again at every launch. iOS: the app calls
   `registerForRemoteNotifications()` at every launch and passes the token to `setPushToken`. Android: the library asks
@@ -91,6 +92,12 @@ when the person opts out, draws a PubWeb push (Android), and reports a tap on on
   only when `savedInstanceState` is null. It counts the open (Payload) and returns the push's link, or nil/null. The app
   opens the link itself, with its own navigation. Analytics' `PubWeb.notificationOpened()` stays for notifications
   PubWeb did not send.
+- Where a tap comes from. iOS: from the system's notification response, which another app cannot make. Android: the
+  Activity a tap opens is usually exported, so any app on the phone can start it with the extras of a PubWeb tap. The
+  library counts an open, returns a link and answers true to `isPubWebNotification(intent)` only for an Intent that
+  carries the proof it drew into that notification (Payload); for any other it counts nothing and returns null/false.
+- The link is the campaign's, as PubWeb sent it, on both platforms: the app checks its host against its own list before
+  it opens it in a WebView or in its own navigation, and opens any other in the browser or not at all.
 - `pushOptOut()` stops PubWeb pushes to this device, for this launch and the next ones. `pushOptIn()` allows them again
   and registers at once. Neither changes analytics or the marketing consent.
 - `setPushMarketingConsent`: true = the person agreed to promotional pushes in the app's own screen; false = no;
@@ -103,7 +110,9 @@ when the person opts out, draws a PubWeb push (Android), and reports a tap on on
 Every call returns at once, can come from any thread and never throws (Android: a `null` from Java is ignored), except
 that Android's `handle` draws before it returns. `pushOptOut`, `pushOptIn` and `setPushMarketingConsent` work before
 `configure` too and reach the disk at once. Nothing of this library (disk, JSON, network) runs on the app's main thread;
-Android's `handle` and `isPubWebNotification(message)` read `pw` on the caller's thread, Firebase's own for a message.
+Android's `handle` and `isPubWebNotification(message)` read `pw` on the caller's thread, Firebase's own for a message,
+and `notificationOpened` and `isPubWebNotification(intent)` read `tap_key` (32 bytes) there when the process has not
+read it yet, which it does at `configure`.
 Android with more than one process: only the main process registers and sends, and counts a tap; `handle` works in any
 process. In another process `pushOptOut`, `pushOptIn` and
 `setPushMarketingConsent` write their file, and the main process sends what they owe at its next `configure`.
@@ -255,16 +264,20 @@ Permission values:
 - An open waits, in memory, for analytics to start in this launch. With analytics not started in the launch, or opted
   out, it is dropped. Opens count whether or not `pushOptOut()` is in force: measurement follows analytics' consent.
 - The link is returned, counted or not, when its scheme is `http` or `https`, or a scheme the app itself declares (iOS:
-  its `CFBundleURLTypes`; Android: an Activity of the app's own package views it). Anything else, a relative link, or
-  none: nil/null.
+  its `CFBundleURLTypes`; Android: an Activity of the app's own package views it), and, on Android, only for a tap
+  whose proof matches. Anything else, a relative link, or none: nil/null. The app still checks the link's host (API).
 - Android, `handle`: the library draws `title` and `body` on `Options.channelId` when that channel exists, otherwise on
   its own channel, `pubweb_push` (made at the first PubWeb push it draws and never before, importance default, named by
   the string resource `pubweb_push_channel_name`, which the app can replace), with `Options.smallIcon` (the app's icon
   when unset or not drawable) and `Options.color`; one notification per delivery, gone once tapped. A tap opens
   `Options.openActivity` (the app's launch Activity when unset; with neither, the notification has no tap) with the
-  push's `pw` as string extras. It draws nothing, and still returns true, while `PubWeb.optOut()` or `pushOptOut()` is
-  in force (Opt-out, What the person sees), while the permission is not `authorized`, while its folder cannot be read,
-  or when `title` or `body` is missing or blank.
+  push's `pw` as string extras and their proof: HMAC-SHA256 over `d`, `c`, `t` and `l`, each marked present or absent
+  and written with its length, keyed with `tap_key` (Files). The proof needs no state per notification, so a tap
+  verifies in any process, after the process that drew it ended, and on a restored Activity. When no key can be kept
+  (the folder cannot be written) the notification still shows, and its tap opens the app and counts nothing. A
+  notification an older library drew has no proof: its tap counts nothing. It draws nothing, and still returns true,
+  while `PubWeb.optOut()` or `pushOptOut()` is in force (Opt-out, What the person sees), while the permission is not
+  `authorized`, while its folder cannot be read, or when `title` or `body` is missing or blank.
 
 ## Wire
 
@@ -415,11 +428,16 @@ analytics' own folder, which this library never touches. Not in backups.
 - `previous_install`: the install id, key and endpoint of each install that `reset()` replaced (at most 10, the oldest
   dropped first), until the new install's register is accepted or its own unregister leaves `outbox`.
 - Android only, `permission_asked`: exists = the app asked through `requestPushPermission`.
+- Android only, `tap_key`: 32 random bytes (`SecureRandom`) that sign the taps of the notifications the library draws
+  (Payload). Made once, at the first notification drawn (never at `configure`), under a lock of the file itself, so that
+  two processes drawing at once make one key; the same ever after. One a kill left short is made again. It never leaves
+  the device.
 
-Each write replaces its file whole. iOS: the files are readable from the first unlock on; `push_opted_out` has no file
-protection, so it can be written before. Any other file in the folder (one a kill left in the middle of a write) is
-deleted when the folder opens (Android: by the main process; drawing a push in any process only reads). The folder is
-made at the first write: a launch with nothing to keep writes nothing.
+Each write replaces its file whole, except `tap_key`, written in place under its lock. iOS: the files are readable from
+the first unlock on; `push_opted_out` has no file protection, so it can be written before. Any other file in the folder
+(one a kill left in the middle of a write) is deleted when the folder opens (Android: by the main process; drawing a
+push in any process reads, and writes only `tap_key`). The folder is made at the first write: a launch with nothing to
+keep writes nothing.
 While the folder cannot be read (the phone is still locked after a reboot), the library sends nothing and tries again
 at the next foreground. The address, the title and the body are never written.
 

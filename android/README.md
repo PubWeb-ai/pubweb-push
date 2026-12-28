@@ -1,6 +1,6 @@
 # PubWeb Push for Android
 
-Version 0.2.0, package `ai.pubweb.push`. The rules for both platforms are in [`../CONTRACT.md`](../CONTRACT.md); this
+Version 0.2.1, package `ai.pubweb.push`. The rules for both platforms are in [`../CONTRACT.md`](../CONTRACT.md); this
 file covers what is Android's own.
 
 **What this version does.** It gives PubWeb the device's FCM address, its notification permission and its marketing
@@ -15,7 +15,7 @@ minSdk 24. From Maven Central, next to PubWeb Analytics, with your app's own Fir
 ```kotlin
 dependencies {
     implementation("ai.pubweb:analytics:0.3.0")
-    implementation("ai.pubweb:push:0.2.0")
+    implementation("ai.pubweb:push:0.2.1")
     implementation("com.google.firebase:firebase-messaging:25.1.2")   // your own, 25.1.0 or later
 }
 ```
@@ -51,8 +51,9 @@ PubWebPush.status                                  // Status.REGISTERED, Status.
 ```
 
 - Every call returns at once, can come from any thread and never throws; a `null` from Java is ignored. Disk, JSON and
-  network run on the library's two threads, never on the app's main thread. `handle` is the one exception: it draws on
-  Firebase's thread before it returns.
+  network run on the library's two threads, never on the app's main thread. Two exceptions: `handle` draws on
+  Firebase's thread before it returns, and `notificationOpened` reads the library's 32-byte tap key on the caller's
+  thread when this process has not read it yet (it reads it at `configure`), inside `StrictMode.allowThreadDiskReads()`.
 - `configure` belongs in `Application.onCreate`, also when the person turned the statistics off: it is the call that
   sends an unregister still owed, and its `Options` are the ones the notifications use, also in a process Android starts
   only to deliver a push. A second call does nothing. `pushOptOut`, `pushOptIn` and `setPushMarketingConsent` work
@@ -105,23 +106,38 @@ same way (`if (PubWebPush.handle(this, message)) return`, then its own).
 
 ### A tap on a push
 
-The tap opens `Options.openActivity`, or your app's launch Activity when unset, with the push's values as extras. In
-that Activity, forward the Intent from `onCreate` and `onNewIntent`:
+The tap opens `Options.openActivity`, or your app's launch Activity when unset, with the push's values as extras and
+the library's proof of them. In that Activity, forward the Intent from `onCreate` and `onNewIntent`:
 
 ```kotlin
 override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     // Only on a new start: a restored Activity gets its first Intent again.
     if (savedInstanceState == null) {
-        PubWebPush.notificationOpened(this, intent)?.let { link -> open(link) }   // your app's own navigation
+        PubWebPush.notificationOpened(this, intent)?.let { link -> openCampaignLink(link) }
     }
 }
 
 override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    PubWebPush.notificationOpened(this, intent)?.let { link -> open(link) }
+    PubWebPush.notificationOpened(this, intent)?.let { link -> openCampaignLink(link) }
+}
+
+// The link is the campaign's: only your own hosts go to your WebView or navigation.
+private fun openCampaignLink(link: String) {
+    val uri = Uri.parse(link)
+    if (uri.host in setOf("example.com", "www.example.com")) open(uri)              // your app's own navigation
+    else startActivity(Intent(Intent.ACTION_VIEW, uri))                             // or ignore it
 }
 ```
+
+- Only a tap on a notification the library drew counts. The Activity a tap opens is usually exported, so another app on
+  the phone can start it with the same extras; without the library's proof (an HMAC-SHA256 with a key the library made
+  on this device, `tap_key`) `notificationOpened` counts nothing and returns null, and `isPubWebNotification(intent)` is
+  false. The proof keeps nothing per notification: a tap verifies after the process that drew it ended, and on a
+  restored Activity.
+- The link is the campaign's, as PubWeb sent it. Check its host against your app's own list before you open it in a
+  WebView or in your own navigation, and open any other in the browser or not at all.
 
 - `notificationOpened` returns at once with the push's link, or null, and counts the open in the background. The link
   comes back when its scheme is `http`, `https` or one an Activity of your app views; your app opens it. A test push
@@ -137,9 +153,9 @@ override fun onNewIntent(intent: Intent) {
 - A counted open is also recorded as analytics' `notification_open`, with the push's campaign and delivery (`c`, `d`),
   through PubWeb Analytics 0.3.0's bridge. With an older analytics, which your app would have to force, only PubWeb's
   own count of the open remains.
-- `isPubWebNotification(intent)` is true for the Intent of such a tap, `isPubWebNotification(message)` for a PubWeb
-  message. For a notification PubWeb did not send, keep calling analytics' own `PubWeb.notificationOpened()`; never call
-  it for a PubWeb push too.
+- `isPubWebNotification(intent)` is true for the Intent of such a tap (with its proof), `isPubWebNotification(message)`
+  for a PubWeb message. For a notification PubWeb did not send, keep calling analytics' own
+  `PubWeb.notificationOpened()`; never call it for a PubWeb push too.
 
 ### The address
 
@@ -177,10 +193,10 @@ Only the app's main process registers and sends, and counts a tap. In another pr
 `handle` draws in any process, from what the main process wrote: no notification while the unregister of the install
 it last registered waits in `outbox`, or while no register has left the device since the last unregister.
 
-The files are in `noBackupFilesDir/pubweb-push/`, next to analytics' `pubweb/`, and are not in backups: `push_opted_out`,
-`consent`, `outbox` (the unregisters and the opens waiting for an answer), `registered`, `previous_install` and
-`permission_asked`. While the phone is locked after a reboot nothing is read, sent or drawn, and the next foreground
-tries again.
+The files are in `noBackupFilesDir/pubweb-push/`, next to analytics' `pubweb/`, and are not in backups:
+`push_opted_out`, `consent`, `outbox` (the unregisters and the opens waiting for an answer), `registered`,
+`previous_install`, `permission_asked` and `tap_key` (made at the first notification drawn; it never leaves the device).
+While the phone is locked after a reboot nothing is read, sent or drawn, and the next foreground tries again.
 
 ## Google Play Data safety
 

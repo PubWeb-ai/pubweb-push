@@ -230,7 +230,8 @@ class HandleTest {
         assertTrue(other.handle(lab.message()))
         assertEquals(1, lab.system.notices.size)
         assertTrue(lab.analytics.calls.isEmpty())
-        assertEquals(setOf(Files.REGISTERED), lab.folder.list()!!.toSet())
+        // The tap's key, made at that first push: drawing writes nothing else.
+        assertEquals(setOf(Files.REGISTERED, Files.TAP_KEY), lab.folder.list()!!.toSet())
     }
 
     @Test
@@ -266,7 +267,8 @@ class HandleTest {
         lab.analytics.answer = { call -> if (call.path == Wire.INTERACTION) null else Answer(202, null) }
         val engine = lab.launched()
         engine.handle(lab.message(title = "Secret title", body = "Secret body"))
-        engine.notificationOpened(lab.system.notices.single().push)
+        val notice = lab.system.notices.single()
+        engine.notificationOpened(notice.push, notice.proof)
         val written = lab.folder.listFiles()!!.joinToString { it.name + "=" + it.readText() }
         assertTrue(written, written.contains(DELIVERY))
         assertFalse(written, written.contains("Secret"))

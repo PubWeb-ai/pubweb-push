@@ -24,7 +24,7 @@ class WireTest {
         assertEquals(
             """{"k":"Test1234Test1234Test1234Test1234","v":1,"install_id":"8f0c0000-0000-4000-8000-000000000001",""" +
                 """"platform":"android","provider":"fcm","address_type":"fcm_fid","address":"fid-0001-test",""" +
-                """"permission":"authorized","marketing_consent":true,"app_version":"3.4.1","sdk_version":"0.2.0",""" +
+                """"permission":"authorized","marketing_consent":true,"app_version":"3.4.1","sdk_version":"0.2.1",""" +
                 """"os_version":"14","locale":"pt-BR","timezone":"America/Sao_Paulo","device_type":"phone"}""",
             body,
         )

@@ -3,6 +3,9 @@ package ai.pubweb.push
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.channels.OverlappingFileLockException
+import java.security.SecureRandom
 
 /**
  * The library's folder, `noBackupFilesDir/pubweb-push/`, next to analytics' own, which it never touches. The address is
@@ -69,6 +72,46 @@ internal class Files(folder: () -> File, private val unlocked: () -> Boolean = {
             registered = records(REGISTERED).firstNotNullOfOrNull { target(it) },
             unregistering = records(OUTBOX).mapNotNull { unregister(it)?.target }.toSet(),
         )
+    }
+
+    /**
+     * The key that signs the taps of the notifications the library draws (`tap_key`, [TapProof.KEY_BYTES] random bytes),
+     * made once, at the first notification drawn ([create]), and the same ever after. Made under a lock of the file itself,
+     * so that two processes drawing their first push at once end with one key; one a kill left short is made again. Null
+     * when there is none yet and [create] is false, or when the folder cannot be read or written.
+     */
+    fun tapKey(create: Boolean): ByteArray? {
+        if (!unlocked()) return null
+        val file = File(root, TAP_KEY)
+        if (!create && !file.exists()) return null
+        // One holder of the file's lock per process: a second channel of the same process would throw.
+        return synchronized(KEY_GATE) {
+            try {
+                if (create) root.mkdirs()
+                RandomAccessFile(file, "rw").use { access ->
+                    access.channel.lock()
+                    val kept = ByteArray(minOf(access.length(), TapProof.KEY_BYTES + 1L).toInt())
+                    access.readFully(kept)
+                    when {
+                        kept.size == TapProof.KEY_BYTES -> kept
+                        !create -> null
+                        else -> {
+                            val key = ByteArray(TapProof.KEY_BYTES).also { SecureRandom().nextBytes(it) }
+                            access.setLength(0)
+                            access.write(key)
+                            access.fd.sync()
+                            key
+                        }
+                    }
+                }
+            } catch (_: IOException) {
+                null
+            } catch (_: OverlappingFileLockException) {
+                null
+            } catch (_: SecurityException) {
+                null
+            }
+        }
     }
 
     fun exists(name: String): Boolean = File(root, name).exists()
@@ -184,9 +227,12 @@ internal class Files(folder: () -> File, private val unlocked: () -> Boolean = {
         const val REGISTERED = "registered"
         const val PREVIOUS = "previous_install"
         const val PERMISSION_ASKED = "permission_asked"
+        const val TAP_KEY = "tap_key"
 
         /** All it keeps. Any other file is deleted when the folder opens: a new one must be added here. */
-        val NAMES = setOf(OPTED_OUT, CONSENT, OUTBOX, REGISTERED, PREVIOUS, PERMISSION_ASKED)
+        val NAMES = setOf(OPTED_OUT, CONSENT, OUTBOX, REGISTERED, PREVIOUS, PERMISSION_ASKED, TAP_KEY)
+
+        private val KEY_GATE = Any()
         private val ESCAPED = Regex("\\\\[tnr\\\\]")
     }
 }

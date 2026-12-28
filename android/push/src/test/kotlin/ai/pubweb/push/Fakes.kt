@@ -207,6 +207,14 @@ internal class FakeSystem : PushSystem {
 
     override fun viewsLink(link: String): Boolean = link.substringBefore(':').lowercase() in viewed
 
+    /** The reads made on the caller's thread. */
+    var callerReads = 0
+
+    override fun <T> readingDisk(task: () -> T): T {
+        callerReads += 1
+        return task()
+    }
+
     override fun follow(foreground: () -> Unit) {
         this.foreground = foreground
     }
@@ -281,6 +289,9 @@ internal class Lab(val directory: File = newDirectory()) {
     }
 
     fun file(name: String): File = File(folder, name)
+
+    /** The proof the library puts in the tap of [push] on this phone, from its `tap_key` (made here when there is none). */
+    fun proof(push: Push): String = TapProof.sign(Files({ folder }).tapKey(create = true)!!, push)
 
     /** A PubWeb data message as Firebase gives it: `pw` as JSON text, `title` and `body`. */
     fun message(

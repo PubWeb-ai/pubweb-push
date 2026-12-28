@@ -106,9 +106,15 @@ object PubWebPush {
     fun isPubWebNotification(message: RemoteMessage?): Boolean =
         guarded(false) { Payload.read(FirebaseMessages.data(message)[Payload.PW]) != null }
 
-    /** True for the Intent a tap on a PubWeb notification opened: it carries the push's `pw`. */
+    /**
+     * True for the Intent a tap on a PubWeb notification this library drew opened: it carries the push's `pw` and the
+     * library's proof of it. An Intent another app made up with the same extras is not: false.
+     */
     @JvmStatic
-    fun isPubWebNotification(intent: Intent?): Boolean = guarded(false) { intent?.getStringExtra(TapExtras.DELIVERY) != null }
+    fun isPubWebNotification(intent: Intent?): Boolean = guarded(false) {
+        val tap = tapOf(intent)
+        tap != null && engine?.isTap(tap, intent?.getStringExtra(TapExtras.PROOF)) == true
+    }
 
     /**
      * From `onMessageReceived` of the app's own FirebaseMessagingService ([PubWebMessagingService] makes the call itself).
@@ -127,28 +133,34 @@ object PubWebPush {
      * test push, which carries no campaign, counts nothing) and returns the push's link: `http`, `https`, or a scheme an
      * Activity of the app's own package views; else null. The app opens the link itself, with its own navigation. A tap is
      * read once: the Intent is marked, so a recreated Activity does not count it again, and an Activity opened again from
-     * the recent apps counts nothing. Analytics' `PubWeb.notificationOpened()` stays for notifications PubWeb did not send.
+     * the recent apps counts nothing. An Intent another app made up with the same extras, without the library's proof,
+     * counts nothing and gives null. The link is the campaign's: check its host against the app's own list before opening
+     * it in a WebView or the app's own navigation. Analytics' `PubWeb.notificationOpened()` stays for notifications PubWeb
+     * did not send.
      */
     @JvmStatic
     fun notificationOpened(context: Context?, intent: Intent?): String? = callFor(context, null) { engine ->
-        val delivery = intent?.getStringExtra(TapExtras.DELIVERY)
+        val tap = tapOf(intent)
+        val proof = intent?.getStringExtra(TapExtras.PROOF)
         when {
-            intent == null || delivery == null || intent.getBooleanExtra(TapExtras.READ, false) -> null
+            intent == null || tap == null || !engine.isTap(tap, proof) -> null
+            intent.getBooleanExtra(TapExtras.READ, false) -> null
             else -> {
                 intent.putExtra(TapExtras.READ, true)
-                if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
-                    null
-                } else {
-                    val push = Push(
-                        delivery = delivery,
-                        campaign = intent.getStringExtra(TapExtras.CAMPAIGN),
-                        signature = intent.getStringExtra(TapExtras.SIGNATURE),
-                        link = intent.getStringExtra(TapExtras.LINK),
-                    )
-                    engine.notificationOpened(push)
-                }
+                if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) null else engine.notificationOpened(tap, proof)
             }
         }
+    }
+
+    /** The push's values a tap carries, unverified; null for an Intent that carries none. */
+    private fun tapOf(intent: Intent?): Push? {
+        val delivery = intent?.getStringExtra(TapExtras.DELIVERY) ?: return null
+        return Push(
+            delivery = delivery,
+            campaign = intent.getStringExtra(TapExtras.CAMPAIGN),
+            signature = intent.getStringExtra(TapExtras.SIGNATURE),
+            link = intent.getStringExtra(TapExtras.LINK),
+        )
     }
 
     /** Stops PubWeb pushes to this device, for this launch and the next ones. Works before [configure] too. */
