@@ -1,13 +1,12 @@
 # PubWeb Push for Android
 
-Version 0.1.1, package `ai.pubweb.push`. The rules for both platforms are in [`../CONTRACT.md`](../CONTRACT.md); this
+Version 0.2.0, package `ai.pubweb.push`. The rules for both platforms are in [`../CONTRACT.md`](../CONTRACT.md); this
 file covers what is Android's own.
 
-**What this version does, and what it does not do yet.** It is the register side: it gives PubWeb the device's FCM
-address, its notification permission and its marketing consent, takes the address back when the person opts out, and
-says what it is doing. Sending pushes to Android devices from the PubWeb panel comes in a later release, and so do
-drawing PubWeb notifications (`handle()`), telling a PubWeb push from another one (`isPubWebNotification`) and counting
-opens (`notificationOpened`). Until then a message reaches your app's own `onMessageReceived` like any other.
+**What this version does.** It gives PubWeb the device's FCM address, its notification permission and its marketing
+consent, takes the address back when the person opts out, draws every PubWeb notification itself (`handle()`), tells a
+PubWeb push from another one (`isPubWebNotification`) and counts the tap on one (`notificationOpened`). Sending to
+Android devices needs your app's Firebase service account uploaded in the PubWeb panel (Apps › Push).
 
 ## Install
 
@@ -15,13 +14,14 @@ minSdk 24. From Maven Central, next to PubWeb Analytics, with your app's own Fir
 
 ```kotlin
 dependencies {
-    implementation("ai.pubweb:analytics:0.2.0")
-    implementation("ai.pubweb:push:0.1.1")
+    implementation("ai.pubweb:analytics:0.3.0")
+    implementation("ai.pubweb:push:0.2.0")
     implementation("com.google.firebase:firebase-messaging:25.1.2")   // your own, 25.1.0 or later
 }
 ```
 
-- PubWeb Analytics 0.2.0 or later (it has the push bridge), configured and started. `ai.pubweb:push` depends on it.
+- PubWeb Analytics 0.3.0 or later (its push bridge records the open), configured and started. `ai.pubweb:push` depends
+  on it.
 - `firebase-messaging` 25.1.0 or later, declared by your app. The library only compiles against it, so it is not in the
   library's POM and your app's version is the one used. Without it, or with an older one, the library reports
   `provider_missing` and sends nothing; it never crashes.
@@ -51,18 +51,19 @@ PubWebPush.status                                  // Status.REGISTERED, Status.
 ```
 
 - Every call returns at once, can come from any thread and never throws; a `null` from Java is ignored. Disk, JSON and
-  network run on the library's two threads, never on the app's main thread.
+  network run on the library's two threads, never on the app's main thread. `handle` is the one exception: it draws on
+  Firebase's thread before it returns.
 - `configure` belongs in `Application.onCreate`, also when the person turned the statistics off: it is the call that
-  sends an unregister still owed. A second call does nothing. `pushOptOut`, `pushOptIn` and
-  `setPushMarketingConsent` work before it too and reach the disk at once.
+  sends an unregister still owed, and its `Options` are the ones the notifications use, also in a process Android starts
+  only to deliver a push. A second call does nothing. `pushOptOut`, `pushOptIn` and `setPushMarketingConsent` work
+  before it too and reach the disk at once.
 - `setPushMarketingConsent`: `true` only after the person agreed to promotional pushes in your app's own screen,
   `false` for no, `null` for not asked. Only `true` lets promotions through. `PubWeb.reset()` deletes it.
-- `Options` (`smallIcon`, `color`, `channelId`, `openActivity`) is kept for the notifications a later version draws.
-  `channelId` already counts for the permission: when that channel exists, its state (and its group's) is read.
 
-### The address
+### The messaging service
 
-Declare the library's service in your app's manifest:
+PubWeb sends data-only messages with priority high: they reach `onMessageReceived` in the foreground and in the
+background, and the library draws them. Declare the library's service in your app's manifest:
 
 ```xml
 <service android:name="ai.pubweb.push.PubWebMessagingService" android:exported="false">
@@ -72,9 +73,75 @@ Declare the library's service in your app's manifest:
 </service>
 ```
 
-`PubWebMessagingService` is open: your app can extend it, or keep its own `FirebaseMessagingService` and forward
-`onNewToken(token)` to `PubWebPush.onNewToken(context, token)` and `onRegistered(installationId)` to
-`PubWebPush.onRegistered(context, installationId)`.
+Or keep your own `FirebaseMessagingService` (an app has only one) and forward the three calls:
+
+```kotlin
+class MyMessagingService : FirebaseMessagingService() {
+    override fun onMessageReceived(message: RemoteMessage) {
+        if (PubWebPush.handle(this, message)) return    // PubWeb's: drawn, or left out on purpose
+        // your app's own messages, or another SDK
+    }
+
+    override fun onNewToken(token: String) = PubWebPush.onNewToken(this, token)
+    override fun onRegistered(installationId: String) = PubWebPush.onRegistered(this, installationId)
+}
+```
+
+`PubWebMessagingService` is open: an app that extends it and has messages of its own overrides `onMessageReceived` the
+same way (`if (PubWebPush.handle(this, message)) return`, then its own).
+
+### What the library draws
+
+- `title` and `body` of the message, on `Options.channelId` when your app made that channel, otherwise on the library's
+  own channel `pubweb_push`. That channel is made at the first PubWeb push the library draws, never before, with
+  importance default and the name of the string resource `pubweb_push_channel_name` ("Notifications", with Portuguese
+  and Spanish texts). To name it yourself, add a string with that name to your app's `res/values*/strings.xml`.
+- `Options.smallIcon` (a monochrome drawable of your app, for the status bar; the app's icon when unset) and
+  `Options.color`. One notification per push, gone once tapped.
+- Nothing, while `PubWeb.optOut()` or `pushOptOut()` is in force, while notifications are not allowed for the app or
+  the channel is blocked, or when the title or the body is missing. `handle` still returns true: the message was
+  PubWeb's.
+- The library reads `pw`, `title` and `body` and nothing else of the message, and never writes the title or the body.
+
+### A tap on a push
+
+The tap opens `Options.openActivity`, or your app's launch Activity when unset, with the push's values as extras. In
+that Activity, forward the Intent from `onCreate` and `onNewIntent`:
+
+```kotlin
+override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    // Only on a new start: a restored Activity gets its first Intent again.
+    if (savedInstanceState == null) {
+        PubWebPush.notificationOpened(this, intent)?.let { link -> open(link) }   // your app's own navigation
+    }
+}
+
+override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    PubWebPush.notificationOpened(this, intent)?.let { link -> open(link) }
+}
+```
+
+- `notificationOpened` returns at once with the push's link, or null, and counts the open in the background. The link
+  comes back when its scheme is `http`, `https` or one an Activity of your app views; your app opens it. A test push
+  from the panel counts nothing (its link still comes back).
+- A tap is read once: the library marks the Intent, so a recreated Activity (a rotation) gets null and counts nothing,
+  and so does an Activity opened again from the recent apps. A push counts once per process. After Android ended the
+  process, a restored Activity gets its first Intent again, without the mark: hence `savedInstanceState == null` above.
+- When your launch Activity is a splash screen that starts another one and finishes, set `Options.openActivity` to the
+  Activity that handles the tap, or forward the splash's Intent extras to it.
+- A counted open is posted to PubWeb once analytics has started in this launch. Measurement follows analytics' consent:
+  with analytics not started in the launch, or opted out, the open is dropped. An open PubWeb has not answered is
+  retried, also in a later launch, for up to 7 days.
+- A counted open is also recorded as analytics' `notification_open`, with the push's campaign and delivery (`c`, `d`),
+  through PubWeb Analytics 0.3.0's bridge. With an older analytics, which your app would have to force, only PubWeb's
+  own count of the open remains.
+- `isPubWebNotification(intent)` is true for the Intent of such a tap, `isPubWebNotification(message)` for a PubWeb
+  message. For a notification PubWeb did not send, keep calling analytics' own `PubWeb.notificationOpened()`; never call
+  it for a PubWeb push too.
+
+### The address
 
 At every launch the library asks Firebase for the address, once analytics has started and the app is on the screen:
 `FirebaseMessaging.register()` when your app turned FIDs on (`firebase_messaging_installation_id_enabled` in its
@@ -86,7 +153,8 @@ registration token is ignored. The address is never written to disk.
 `POST_NOTIFICATIONS` is in the library's manifest. The library never asks by itself: `requestPushPermission` is the only
 call that shows the question, through a transparent Activity of its own (`ai.pubweb.push.PermissionActivity`, not
 exported). When the permission is already granted, or the phone is older than Android 13, `onResult` gets the current
-state at once.
+state at once. It makes its own channel only when notifications are already allowed, so that on Android 13 an app that
+targets 12L or lower never gets the system question from it.
 
 The value sent with each register, read at `configure`, at every foreground and after `requestPushPermission`:
 
@@ -104,12 +172,15 @@ app, or is older than 25.1.0 (found at run time, never by a version text). Below
 
 ## Processes and files
 
-Only the app's main process registers and sends. In another process `pushOptOut`, `pushOptIn` and
+Only the app's main process registers and sends, and counts a tap. In another process `pushOptOut`, `pushOptIn` and
 `setPushMarketingConsent` still write their file, and the main process sends what they owe at its next `configure`.
+`handle` draws in any process, from what the main process wrote: no notification while the unregister of the install
+it last registered waits in `outbox`, or while no register has left the device since the last unregister.
 
 The files are in `noBackupFilesDir/pubweb-push/`, next to analytics' `pubweb/`, and are not in backups: `push_opted_out`,
-`consent`, `outbox` (the unregisters waiting for an answer), `registered`, `previous_install` and `permission_asked`.
-While the phone is locked after a reboot nothing is read or sent, and the next foreground tries again.
+`consent`, `outbox` (the unregisters and the opens waiting for an answer), `registered`, `previous_install` and
+`permission_asked`. While the phone is locked after a reboot nothing is read, sent or drawn, and the next foreground
+tries again.
 
 ## Google Play Data safety
 
@@ -118,7 +189,8 @@ what PubWeb Analytics declares ([its README](https://github.com/PubWeb-ai/pubweb
 
 | Data safety data type | What the library sends | Purposes |
 |---|---|---|
-| Device or other IDs | the FCM registration token or Firebase installation id, and the install id (`push/register`) | App functionality (the address is collected now; PubWeb sends to Android in a later release). Once you send pushes: Developer communications, and Advertising or marketing for promotional ones |
+| Device or other IDs | the FCM registration token or Firebase installation id, and the install id (`push/register`) | App functionality; Developer communications; Advertising or marketing when you send promotional pushes |
+| App activity › App interactions | a tap on a PubWeb notification: the install id and the push's campaign and delivery (`push/interaction`) | Analytics |
 | Location › Approximate location | PubWeb reads the country from the IP address of the register | Analytics |
 
 - **Encrypted in transit:** yes, with the default endpoint (`https://collect.pubweb.app`).
@@ -126,7 +198,8 @@ what PubWeb Analytics declares ([its README](https://github.com/PubWeb-ai/pubweb
   Answer according to your own agreements.
 - **Deletion:** `pushOptOut` and `PubWeb.optOut()` send an unregister; answer the deletion question from your own
   process.
-- Firebase itself is part of your app: declare what your Firebase setup collects as well.
+- The library draws the title and the body PubWeb sends, and never sends or keeps them. Firebase itself is part of your
+  app: declare what your Firebase setup collects as well.
 
 ## Tests
 
@@ -138,4 +211,6 @@ cd android
 JVM unit tests, no emulator, no network: the analytics bridge, Firebase, Android and the clock are replaced by fakes.
 When a checkout of `pubweb-analytics` sits beside this repository, the build uses its Android sources for
 `ai.pubweb:analytics` (another folder: `-Ppubweb.analyticsAndroidDir=<path>`); without one it takes the published
-artifact from Maven Central.
+artifact from Maven Central. With `PUBWEB_PUSH_WIRE_OUT=<file>` the recording test writes the requests of its story
+(a register, one tap, the opt-out's unregister, and the analytics batch with the tap's `notification_open`) to that
+file, for PubWeb's server contract tests.

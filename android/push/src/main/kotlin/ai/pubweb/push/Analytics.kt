@@ -24,6 +24,9 @@ internal interface Analytics {
     val envelope: Envelope?
     fun flush()
 
+    /** Records analytics' `notification_open` for a counted tap, with the push's campaign and delivery (contract, Payload). */
+    fun notificationOpened(campaign: String, delivery: String)
+
     /** [optOut] runs on the thread of `PubWeb.optOut()` / `optIn()`, before it returns; the others on analytics' thread. */
     fun watch(optOut: (Boolean) -> Unit, install: (String?, String?) -> Unit, state: () -> Unit)
 
@@ -52,6 +55,20 @@ internal class LiveAnalytics(private val context: Context) : Analytics {
 
     override fun flush() = PushBridge.flush()
 
+    /**
+     * Through the bridge's own call, from level 2 (analytics 0.3.0). Below it (an app that forced analytics 0.2.0) nothing
+     * is recorded, never `PubWeb.notificationOpened()`, which is the app's own for notifications PubWeb did not send; the
+     * open still counts through `push/interaction`.
+     */
+    override fun notificationOpened(campaign: String, delivery: String) {
+        if (bridgeLevel() < OPEN_LEVEL) return
+        try {
+            PushBridge.notificationOpened(campaign, delivery)
+        } catch (_: LinkageError) {
+            // A bridge that says level 2 and lacks the call: nothing to record.
+        }
+    }
+
     override fun watch(optOut: (Boolean) -> Unit, install: (String?, String?) -> Unit, state: () -> Unit) {
         // Set first, then read: a hook hears only what changes after it is set.
         PushBridge.onOptOutChanged = optOut
@@ -65,6 +82,9 @@ internal class LiveAnalytics(private val context: Context) : Analytics {
         PushBridge.post(url, body, PushBridge.userAgent(context), begin)?.let { Answer(it.code, it.retryAfterMs) }
 
     companion object {
+        /** The bridge level whose `notificationOpened(campaign, delivery)` records `notification_open`. */
+        const val OPEN_LEVEL = 2
+
         /** PubWeb Analytics 0.1.x has no `PushBridge` class at all: that is level 0, never a crash. */
         fun bridgeLevel(): Int = try {
             PushBridge.level

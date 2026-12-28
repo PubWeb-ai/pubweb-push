@@ -6,7 +6,8 @@ import java.util.concurrent.Executor
 /**
  * Everything the library knows and does, on one serial [work] worker: a public call takes its arguments and returns. The
  * network call, which blocks, runs on [net], and its answer comes back to [work]. The few fields under [gate] are what the
- * last check before a register reads, and what cuts the register under way.
+ * last check before a register or an open reads, and what cuts the one under way. [handle] alone draws on the caller's
+ * thread, from what any process can read.
  */
 internal class PushEngine(
     private val analytics: Analytics,
@@ -15,11 +16,15 @@ internal class PushEngine(
     private val files: Files,
     private val work: Worker,
     private val net: Worker,
+    /** The phone's clock, in ms since 1970: the time of a tap, and the week an open is kept. */
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     // Under gate.
 
     private val gate = Any()
     private var isConfigured = false
+    /** The first configure() took its options. */
+    private var optionsSet = false
     /** The last pushOptOut() (true) or pushOptIn() (false) of this process: it counts above the file. */
     private var choice: Boolean? = null
     /** What `push_opted_out` said when the folder was read. */
@@ -27,13 +32,18 @@ internal class PushEngine(
     private var registerUnderWay = false
     /** An opt-out cut the register under way, or kept it from starting. */
     private var cut = false
+    private var openUnderWay = false
+    /** The same for the open under way: only `PubWeb.optOut()` cuts it, never `pushOptOut()`. */
+    private var openCut = false
     /** The part of [status] that [work] decides. */
     @Volatile private var shown = PubWebPush.Status.WAITING_FOR_ANALYTICS
+
+    /** Set on the thread of the first configure(), so that a push drawn right after `Application.onCreate` has them. */
+    @Volatile private var options = PubWebPush.Options()
 
     // On work.
 
     private var configured = false
-    private var options = PubWebPush.Options()
     /** In memory only, asked for again at every launch. */
     private var address: Address? = null
     /** Once a process has seen an FID, a later registration token is ignored. */
@@ -49,6 +59,12 @@ internal class PushEngine(
     private var consentRetry = false
     private var loaded = false
     private val outbox = mutableListOf<Unregister>()
+    /** The counted taps waiting for an answer, oldest first. They share `outbox`'s file. */
+    private val opens = mutableListOf<Open>()
+    /** Taps of this launch that analytics has not started for yet: in memory only, never on disk. */
+    private val taps = mutableListOf<Tap>()
+    /** The deliveries counted in this process: a second tap on one counts nothing. */
+    private val counted = mutableSetOf<String>()
     private var registered: Target? = null
     private val previous = mutableListOf<Target>()
     /** The unregisters sent in this process, and those answered 404 in it. */
@@ -83,7 +99,11 @@ internal class PushEngine(
     private sealed interface Sending {
         data class Register(val values: Values) : Sending
         data class Unregister(val target: Target) : Sending
+        data class Open(val open: ai.pubweb.push.Open) : Sending
     }
+
+    /** A counted tap, before analytics has said which install it belongs to. */
+    private data class Tap(val campaign: String, val delivery: String, val signature: String, val at: Long)
 
     /** Read on any thread. Below level 1 the analytics bridge does not exist, and nothing else of it may be touched. */
     private val compatible: Boolean by lazy {
@@ -111,10 +131,19 @@ internal class PushEngine(
 
     // Calls of the app.
 
-    fun configure(given: PubWebPush.Options) = onWork {
-        if (configured) return@onWork
+    fun configure(given: PubWebPush.Options) {
+        synchronized(gate) {
+            if (!optionsSet) {
+                optionsSet = true
+                options = given
+            }
+        }
+        onWork { setUp() }
+    }
+
+    private fun setUp() {
+        if (configured) return
         configured = true
-        options = given
         synchronized(gate) { isConfigured = true }
         when {
             !compatible -> logOnce(INCOMPATIBLE)
@@ -132,6 +161,34 @@ internal class PushEngine(
                 moved()
             }
         }
+    }
+
+    /**
+     * A message from the app's messaging service. False: not PubWeb's. True: PubWeb's, drawn or left out (contract,
+     * Payload). On Firebase's thread it draws before it returns, since the system may end the process once
+     * `onMessageReceived` has returned; called on the main thread, it draws on [work].
+     */
+    fun handle(data: Map<String, String>): Boolean {
+        val push = Payload.read(data[Payload.PW]) ?: return false
+        val title = data[Payload.TITLE]
+        val body = data[Payload.BODY]
+        if (system.onMainThread) onWork { draw(push, title, body) } else guarded { draw(push, title, body) }
+        return true
+    }
+
+    /**
+     * The tap's values, on the caller's thread: the link comes back at once, and the open is counted on [work], once per
+     * delivery in this process.
+     */
+    fun notificationOpened(push: Push): String? {
+        val link = push.url { system.viewsLink(it) }
+        val campaign = push.campaign
+        val signature = push.signature
+        if (push.counted && campaign != null && signature != null) {
+            val tap = Tap(campaign, push.delivery, signature, clock())
+            onWork { tapped(tap) }
+        }
+        return link
     }
 
     fun setAddress(value: String?, fid: Boolean) {
@@ -224,7 +281,12 @@ internal class PushEngine(
 
     /** On the thread of `PubWeb.optOut()` / `optIn()`, before it returns. */
     private fun analyticsOptOut(optedOut: Boolean) {
-        if (optedOut) synchronized(gate) { if (registerUnderWay) cut = true }
+        if (optedOut) {
+            synchronized(gate) {
+                if (registerUnderWay) cut = true
+                if (openUnderWay) openCut = true
+            }
+        }
         onWork { moved() }
     }
 
@@ -242,6 +304,7 @@ internal class PushEngine(
     /** Something analytics or the app said may let a request go, or owe an unregister. */
     private fun moved() {
         if (ready(load = true)) {
+            admit()
             heal()
             askProvider()
         }
@@ -300,7 +363,7 @@ internal class PushEngine(
         }
     }
 
-    /** One request at a time: the unregisters, oldest first, then the register. */
+    /** One request at a time: the unregisters, oldest first, then the opens, oldest first, then the register. */
     private fun next() {
         try {
             if (sending != null || waiting || !ready()) return
@@ -320,6 +383,10 @@ internal class PushEngine(
                 }
                 return sendUnregister(entry.target)
             }
+            forgetOldOpens()
+            // An open needs analytics not opted out: the opt-out of a person who did not agree to be measured.
+            val open = opens.firstOrNull()
+            if (open != null && analytics.isConfigured && !analytics.isOptedOut) return sendOpen(open)
             wanted()?.let { sendRegister(it) }
         } finally {
             publish()
@@ -339,6 +406,141 @@ internal class PushEngine(
 
     /** Due and not posted yet, and never ahead of an unregister of the same install. */
     private fun wanted(): Values? = due()?.takeIf { values -> values != posted && outbox.none { it.target == values.target } }
+
+    // Drawing.
+
+    /** Draws nothing while an opt-out is in force, the permission is not authorized, or a text is missing. */
+    private fun draw(push: Push, title: String?, body: String?) {
+        if (title.isNullOrBlank() || body.isNullOrBlank() || !mayDraw()) return
+        val options = options
+        if (Permission.of(system.platform(options.channelId), asked = true) != Permission.AUTHORIZED) return
+        // Its own channel only now, with notifications allowed: made earlier, it could bring up the system question.
+        val channel = options.channelId?.takeIf { system.channelExists(it) } ?: OWN_CHANNEL_ID.also { system.makeOwnChannel() }
+        system.notify(Notice(channel, title, body, options.smallIcon, options.color, options.openActivity, push))
+    }
+
+    /**
+     * Neither opt-out is in force, as any process can tell (contract, Opt-out): this process's own pushOptOut() or
+     * pushOptIn(), else `push_opted_out`; analytics' opt-out once analytics knows it; and the files, which hold what the main
+     * process heard: the unregister of the install in `registered` waiting in `outbox` (an opt-out always owes that one), or
+     * no `registered` since its unregister left. The unregister of an older install may wait longer, up to 30 processes on
+     * a 404, and says nothing about the register that came after it. A folder that cannot be read tells nothing: nothing is
+     * drawn.
+     */
+    private fun mayDraw(): Boolean {
+        val choice = synchronized(gate) { choice }
+        if (choice == true) return false
+        if (compatible && analytics.isOptedOut) return false
+        val seen = try {
+            files.peek()
+        } catch (_: Exception) {
+            return false
+        }
+        if (choice == null && seen.optedOut) return false
+        val registered = seen.registered ?: return false
+        return registered !in seen.unregistering
+    }
+
+    // Opens.
+
+    private fun tapped(tap: Tap) {
+        if (tap.delivery in counted) return
+        if (counted.size >= COUNTED_CAP) counted.clear()
+        counted += tap.delivery
+        if (taps.size >= WAITING_CAP) taps.removeAt(0)
+        taps += tap
+        // Before configure it only waits: configure ends in moved().
+        if (configured) moved()
+    }
+
+    /**
+     * What analytics says decides what a waiting tap becomes: dropped when it is opted out, an entry of `outbox` (and an
+     * event of analytics) once it has started with an install, and still waiting otherwise.
+     */
+    private fun admit() {
+        if (analytics.isOptedOut) {
+            // Measured before the opt-out: the person did not agree to keep it.
+            taps.clear()
+            if (opens.isNotEmpty()) {
+                opens.clear()
+                saveOutbox()
+            }
+            return
+        }
+        if (taps.isEmpty() || !analytics.isStarted) return
+        val target = current()?.takeIf { it.install == heardInstall } ?: return
+        val ready = taps.toList()
+        taps.clear()
+        for (tap in ready) {
+            analytics.notificationOpened(tap.campaign, tap.delivery)
+            // The same push tapped again in a later process, while the first is still waiting: one entry.
+            if (opens.any { it.delivery == tap.delivery }) continue
+            opens += Open(target, tap.campaign, tap.delivery, tap.signature, tap.at)
+        }
+        saveOutbox()
+    }
+
+    /** An open the phone could not deliver for a week is not sent any more. */
+    private fun forgetOldOpens() {
+        val now = clock()
+        if (opens.removeAll { now - it.at > OPEN_LIFETIME_MS }) saveOutbox()
+    }
+
+    private fun sendOpen(open: Open) {
+        val url = Wire.endpoint(open.target.endpoint, Wire.INTERACTION)
+        if (url == null) {
+            removeOpen(open)
+            return next()
+        }
+        val body = Wire.interaction(open)
+        sending = Sending.Open(open)
+        synchronized(gate) {
+            openUnderWay = true
+            openCut = false
+        }
+        net.execute {
+            // As for a register: after PubWeb.optOut() returns no open starts, and one under way is cut.
+            val answer = post(url, body) { start ->
+                synchronized(gate) {
+                    if (openCut || analytics.isOptedOut) {
+                        openCut = true
+                        false
+                    } else {
+                        start()
+                        true
+                    }
+                }
+            }
+            onWork { settleOpen(open, answer) }
+        }
+    }
+
+    private fun settleOpen(open: Open, answer: Answer?) {
+        sending = null
+        val wasCut = synchronized(gate) {
+            openUnderWay = false
+            openCut.also { openCut = false }
+        }
+        val code = answer?.code
+        when {
+            code != null && code in 200..299 -> {
+                backoff = FIRST_BACKOFF_MS
+                removeOpen(open)
+            }
+            code == 429 || code == 503 -> retry(answer?.retryAfterMs)
+            // PubWeb answers 204 to every open it reads; any other 4xx would be refused again.
+            code != null && code in 400..499 -> removeOpen(open)
+            // An opt-out cut it: the opens are deleted with it, and nothing waits for them.
+            else -> if (!wasCut) backOff()
+        }
+        next()
+    }
+
+    private fun removeOpen(open: Open) {
+        if (opens.removeAll { it.delivery == open.delivery && it.target == open.target }) saveOutbox()
+    }
+
+    // Registers and unregisters.
 
     private fun sendRegister(values: Values) {
         // Analytics describes the app when it starts and at each foreground, and says so.
@@ -590,6 +792,8 @@ internal class PushEngine(
         }
         outbox.clear()
         outbox += found.outbox
+        opens.clear()
+        opens += found.opens
         registered = found.registered
         previous.clear()
         previous += found.previous
@@ -630,7 +834,7 @@ internal class PushEngine(
     }
 
     private fun saveOutbox() {
-        files.writeOutbox(outbox)
+        files.writeOutbox(outbox, opens)
     }
 
     private fun logOnce(line: String) {
@@ -668,6 +872,15 @@ internal class PushEngine(
         const val FIRST_BACKOFF_MS = 1_000L
         const val LAST_BACKOFF_MS = 300_000L
         const val RETRY_WRITE_MS = 1_000L
+
+        /** An open the phone could not deliver is deleted unsent after this long (contract, Answers): a week. */
+        const val OPEN_LIFETIME_MS = 7 * 24 * 3_600_000L
+
+        /** What the library remembers of the pushes it counted in this process. */
+        private const val COUNTED_CAP = 1000
+
+        /** Taps waiting in memory for analytics to start. A person taps one push at a time: more than this is a loop. */
+        private const val WAITING_CAP = 20
         const val INCOMPATIBLE = "PubWebPush $SDK_VERSION needs PubWeb Analytics 0.2.0 or later"
         const val PROVIDER_MISSING = "PubWebPush $SDK_VERSION needs firebase-messaging 25.1.0 or later"
     }

@@ -6,6 +6,8 @@ import ai.pubweb.analytics.PushBridge
 import ai.pubweb.push.PubWebPush.Status
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
+import com.google.firebase.messaging.RemoteMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -53,6 +55,7 @@ private class AbsentAnalytics : Analytics {
     override val cameToScreen: Boolean get() = missing()
     override val envelope: Envelope? get() = missing()
     override fun flush() = missing()
+    override fun notificationOpened(campaign: String, delivery: String) = missing()
     override fun watch(optOut: (Boolean) -> Unit, install: (String?, String?) -> Unit, state: () -> Unit) = missing()
     override fun isMainProcess(): Boolean = missing()
     override fun post(url: String, body: String, begin: (() -> Unit) -> Boolean): Answer? = missing()
@@ -75,7 +78,7 @@ class CompatibilityTest {
         engine.pushOptIn()
         assertEquals(Status.INCOMPATIBLE, engine.status)
         assertNull(engine.installId)
-        assertEquals(listOf("PubWebPush 0.1.1 needs PubWeb Analytics 0.2.0 or later"), lab.system.logs)
+        assertEquals(listOf("PubWebPush 0.2.0 needs PubWeb Analytics 0.2.0 or later"), lab.system.logs)
         assertEquals(1, absent.levelReads)
         assertEquals(0, absent.touches)
         assertEquals(0, lab.provider.asks)
@@ -107,7 +110,7 @@ class CompatibilityTest {
         lab.analytics.optOut()
         assertEquals(Status.PROVIDER_MISSING, engine.status)
         assertTrue(lab.analytics.calls.isEmpty())
-        assertEquals(listOf("PubWebPush 0.1.1 needs firebase-messaging 25.1.0 or later"), lab.system.logs)
+        assertEquals(listOf("PubWebPush 0.2.0 needs firebase-messaging 25.1.0 or later"), lab.system.logs)
     }
 
     @Test
@@ -135,13 +138,20 @@ class CompatibilityTest {
         PubWebPush.pushOptOut(null)
         PubWebPush.pushOptIn(null)
         PubWebPush.setPushMarketingConsent(null, true)
+        // These name RemoteMessage, which is not on this classpath, as in an app without Firebase.
+        assertFalse(PubWebPush.handle(null, null))
+        assertFalse(PubWebPush.isPubWebNotification(null as RemoteMessage?))
+        assertFalse(PubWebPush.isPubWebNotification(null as Intent?))
+        assertFalse(PubWebPush.isPubWebNotification(Intent()))
+        assertNull(PubWebPush.notificationOpened(null, null))
+        assertNull(PubWebPush.notificationOpened(null, Intent()))
         assertNull(PubWebPush.installId)
         assertEquals(Status.PROVIDER_MISSING, PubWebPush.status)
     }
 
     @Test
     fun `should name its version and the contract's status ids`() {
-        assertEquals("0.1.1", PubWebPush.VERSION)
+        assertEquals("0.2.0", PubWebPush.VERSION)
         assertEquals(
             listOf(
                 "incompatible", "provider_missing", "not_configured", "analytics_opted_out", "push_opted_out",
@@ -153,10 +163,12 @@ class CompatibilityTest {
 
     @OptIn(PubWebPushSpi::class)
     @Test
-    fun `should read analytics 0_2_0 through its real bridge`() {
+    fun `should read analytics 0_3_0 through its real bridge`() {
         val live = LiveAnalytics(Application())
-        assertEquals(1, live.level)
-        assertEquals(1, LiveAnalytics.bridgeLevel())
+        assertEquals(2, live.level)
+        assertEquals(2, LiveAnalytics.bridgeLevel())
+        // Level 2: the open goes to analytics' own call, which records nothing before analytics has started.
+        live.notificationOpened(CAMPAIGN, DELIVERY)
         var states = 0
         live.watch({}, { _, _ -> }, { states += 1 })
         try {

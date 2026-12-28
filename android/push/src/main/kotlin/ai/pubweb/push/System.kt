@@ -1,10 +1,18 @@
 package ai.pubweb.push
 
+import android.annotation.TargetApi
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Resources
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -30,10 +38,39 @@ internal interface PushSystem {
 
     fun onMain(task: () -> Unit)
 
+    /** The caller runs on the app's main thread. */
+    val onMainThread: Boolean
+
+    /** The app made a channel with this id. False below Android 8, which has no channels. */
+    fun channelExists(id: String): Boolean
+
+    /** Makes the library's own channel, or gives it the name the app's resources hold now. Nothing below Android 8. */
+    fun makeOwnChannel()
+
+    /** Posts [notice]; a tap opens its Activity with the push's `pw`. */
+    fun notify(notice: Notice)
+
+    /** An Activity of the app's own package views [link]. */
+    fun viewsLink(link: String): Boolean
+
     fun log(line: String)
 
     /** The phone was unlocked since it started: the library's folder can be read. */
     val unlocked: Boolean
+}
+
+/** What a tap on a PubWeb notification carries to the Activity it opens: the push's `pw`, as plain strings. */
+internal object TapExtras {
+    const val CAMPAIGN = "ai.pubweb.push.c"
+    const val DELIVERY = "ai.pubweb.push.d"
+    const val SIGNATURE = "ai.pubweb.push.t"
+    const val LINK = "ai.pubweb.push.l"
+
+    /** Set on the Intent once `notificationOpened` read it: a recreated Activity gets the same Intent back. */
+    const val READ = "ai.pubweb.push.read"
+
+    /** The notifications of the library, one per delivery, apart from the app's own (a tag of their own). */
+    const val TAG = "ai.pubweb.push:"
 }
 
 internal class AndroidSystem(private val context: Context) : PushSystem {
@@ -85,6 +122,78 @@ internal class AndroidSystem(private val context: Context) : PushSystem {
     override fun onMain(task: () -> Unit) {
         val main = Looper.getMainLooper()
         if (Looper.myLooper() == main) task() else Handler(main).post(task)
+    }
+
+    override val onMainThread: Boolean get() = Looper.myLooper() == Looper.getMainLooper()
+
+    private val notifications: NotificationManager?
+        get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+
+    override fun channelExists(id: String): Boolean =
+        Build.VERSION.SDK_INT >= 26 && notifications?.getNotificationChannel(id) != null
+
+    override fun makeOwnChannel() {
+        if (Build.VERSION.SDK_INT < 26) return
+        // The name is a resource of the library, which the app replaces with its own string of the same name.
+        val name = context.getString(R.string.pubweb_push_channel_name)
+        notifications?.createNotificationChannel(NotificationChannel(OWN_CHANNEL_ID, name, NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    override fun notify(notice: Notice) {
+        val manager = notifications ?: return
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(context, notice.channel)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(context)
+        }
+        builder.setSmallIcon(icon(notice.smallIcon))
+            .setContentTitle(notice.title)
+            .setContentText(notice.body)
+            .setStyle(Notification.BigTextStyle().bigText(notice.body))
+            .setAutoCancel(true)
+        notice.color?.let { builder.setColor(it) }
+        tap(notice)?.let { builder.setContentIntent(it) }
+        manager.notify(TapExtras.TAG + notice.push.delivery, 1, builder.build())
+    }
+
+    /** The Activity a tap opens, with the push's `pw`. Without one the notification still shows, with no tap. */
+    private fun tap(notice: Notice): PendingIntent? {
+        val intent = notice.openActivity?.let { Intent(context, it) }
+            ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: return null
+        // As Firebase opens the app for a notification it draws itself.
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val push = notice.push
+        intent.putExtra(TapExtras.DELIVERY, push.delivery)
+        push.campaign?.let { intent.putExtra(TapExtras.CAMPAIGN, it) }
+        push.signature?.let { intent.putExtra(TapExtras.SIGNATURE, it) }
+        push.link?.let { intent.putExtra(TapExtras.LINK, it) }
+        // One per delivery: the extras do not tell two PendingIntents apart, the request code does.
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return PendingIntent.getActivity(context, push.delivery.hashCode(), intent, flags)
+    }
+
+    /** The app's choice, else its own icon, else the system's: as Firebase, which a bad icon would crash. */
+    private fun icon(given: Int): Int = listOf(given, context.applicationInfo.icon).firstOrNull { it != 0 && drawable(it) }
+        ?: android.R.drawable.sym_def_app_icon
+
+    /** Android 8.0 cannot draw an adaptive icon in the status bar. */
+    private fun drawable(id: Int): Boolean = try {
+        val image = context.resources.getDrawable(id, null)
+        image != null && !(Build.VERSION.SDK_INT == 26 && adaptive(image))
+    } catch (_: Resources.NotFoundException) {
+        false
+    }
+
+    @TargetApi(26)
+    private fun adaptive(image: Drawable): Boolean = image is AdaptiveIconDrawable
+
+    override fun viewsLink(link: String): Boolean = try {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(context.packageName)
+        context.packageManager.queryIntentActivities(view, 0).isNotEmpty()
+    } catch (_: Exception) {
+        false
     }
 
     override fun log(line: String) {

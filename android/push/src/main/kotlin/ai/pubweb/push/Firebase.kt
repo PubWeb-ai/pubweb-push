@@ -2,9 +2,13 @@ package ai.pubweb.push
 
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
 import java.util.concurrent.Executor
 
-/** Where the address comes from. Only this file and [PubWebMessagingService] name Firebase. */
+/**
+ * Where the address comes from. Only this file, [PubWebMessagingService] and the two calls of [PubWebPush] that take a
+ * `RemoteMessage` name Firebase.
+ */
 internal interface Provider {
     /** firebase-messaging 25.1.0 or later is in the app. */
     val available: Boolean
@@ -58,4 +62,9 @@ internal object FirebaseProvider : Provider {
             }
         }
     }
+}
+
+/** The data of a message, read only here: the rest of the library sees a plain map. */
+internal object FirebaseMessages {
+    fun data(message: RemoteMessage?): Map<String, String> = message?.data.orEmpty()
 }

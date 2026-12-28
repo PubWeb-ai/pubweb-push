@@ -3,10 +3,11 @@ package ai.pubweb.push
 import java.net.URI
 import java.net.URISyntaxException
 
-/** The two bodies of this phase and their endpoints (contract, Wire). */
+/** The three bodies and their endpoints (contract, Wire). */
 internal object Wire {
     const val REGISTER = "push/register"
     const val UNREGISTER = "push/unregister"
+    const val INTERACTION = "push/interaction"
 
     /**
      * The last path segment of analytics' endpoint replaced, with the scheme, host, port and the rest of the path kept, and
@@ -47,6 +48,17 @@ internal object Wire {
     )
 
     fun unregister(target: Target): String = json("k" to target.key, "v" to 1, "install_id" to target.install)
+
+    /** One counted tap: `c`, `d` and `t` as the push carried them, and `type`, the only value of v1. */
+    fun interaction(open: Open): String = json(
+        "k" to open.target.key,
+        "v" to 1,
+        "install_id" to open.target.install,
+        "c" to open.campaign,
+        "d" to open.delivery,
+        "t" to open.signature,
+        "type" to "open",
+    )
 
     /** A flat object. Strings, whole numbers, booleans and null. */
     private fun json(vararg fields: Pair<String, Any?>): String {

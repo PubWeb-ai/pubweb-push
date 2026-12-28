@@ -16,9 +16,19 @@ internal class Files(folder: () -> File, private val unlocked: () -> Boolean = {
         val optedOut: Boolean = false,
         val consent: Boolean? = null,
         val outbox: List<Unregister> = emptyList(),
+        val opens: List<Open> = emptyList(),
         val registered: Target? = null,
         val previous: List<Target> = emptyList(),
         val asked: Boolean = false,
+    )
+
+    /** What drawing a push needs to know, read in any process (contract, Payload). */
+    data class Seen(
+        val optedOut: Boolean,
+        /** What `registered` names: the install of the last register that left, until its unregister left `outbox`. */
+        val registered: Target?,
+        /** The installs whose unregister waits in `outbox`: an opt-out under way for each. */
+        val unregistering: Set<Target>,
     )
 
     /**
@@ -39,9 +49,25 @@ internal class Files(folder: () -> File, private val unlocked: () -> Boolean = {
                 else -> null
             },
             outbox = records(OUTBOX).mapNotNull { unregister(it) },
+            opens = records(OUTBOX).mapNotNull { open(it) },
             registered = records(REGISTERED).firstNotNullOfOrNull { target(it) },
             previous = records(PREVIOUS).mapNotNull { target(it) }.distinct(),
             asked = exists(PERMISSION_ASKED),
+        )
+    }
+
+    /**
+     * Reads only, also in another process of the app: unlike [read], it never deletes a file, since the main process may be
+     * in the middle of a write. Throws while the folder cannot be read.
+     */
+    fun peek(): Seen {
+        if (!unlocked()) throw IOException("locked")
+        if (!root.exists()) return Seen(optedOut = false, registered = null, unregistering = emptySet())
+        if (root.list() == null) throw IOException("unreadable")
+        return Seen(
+            optedOut = exists(OPTED_OUT),
+            registered = records(REGISTERED).firstNotNullOfOrNull { target(it) },
+            unregistering = records(OUTBOX).mapNotNull { unregister(it)?.target }.toSet(),
         )
     }
 
@@ -62,11 +88,16 @@ internal class Files(folder: () -> File, private val unlocked: () -> Boolean = {
     fun writeConsent(consent: Boolean?): Boolean =
         if (consent == null) remove(CONSENT) else replace(CONSENT, consent.toString())
 
-    fun writeOutbox(entries: List<Unregister>): Boolean =
-        if (entries.isEmpty()) {
+    /** The unregisters and the opens in one file, the unregisters first, each kind oldest first. */
+    fun writeOutbox(entries: List<Unregister>, opens: List<Open> = emptyList()): Boolean =
+        if (entries.isEmpty() && opens.isEmpty()) {
             remove(OUTBOX)
         } else {
-            replace(OUTBOX, entries.joinToString("") { record("unregister", *fields(it.target), "${it.tries}", "${it.notFound}") })
+            val unregisters = entries.joinToString("") { record("unregister", *fields(it.target), "${it.tries}", "${it.notFound}") }
+            val taps = opens.joinToString("") {
+                record("open", *fields(it.target), it.campaign, it.delivery, it.signature, "${it.at}")
+            }
+            replace(OUTBOX, unregisters + taps)
         }
 
     fun writeRegistered(target: Target?): Boolean =
@@ -106,6 +137,12 @@ internal class Files(folder: () -> File, private val unlocked: () -> Boolean = {
         if (parts.size != 6 || parts[0] != "unregister") return null
         val target = target(parts.subList(1, 4)) ?: return null
         return Unregister(target, parts[4].toIntOrNull() ?: return null, parts[5].toIntOrNull() ?: return null)
+    }
+
+    private fun open(parts: List<String>): Open? {
+        if (parts.size != 8 || parts[0] != "open" || parts.subList(4, 7).any { it.isEmpty() }) return null
+        val target = target(parts.subList(1, 4)) ?: return null
+        return Open(target, parts[4], parts[5], parts[6], parts[7].toLongOrNull() ?: return null)
     }
 
     private fun target(parts: List<String>): Target? {

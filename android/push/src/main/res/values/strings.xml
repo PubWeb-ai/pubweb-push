@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The name of the channel the library makes for PubWeb notifications when the app names none of its own
+         (PubWebPush.Options.channelId). The app replaces it with a string of the same name in its own resources. -->
+    <string name="pubweb_push_channel_name">Notifications</string>
+</resources>

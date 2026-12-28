@@ -10,7 +10,19 @@ internal const val KEY = "Test1234Test1234Test1234Test1234"
 internal const val BATCH = "https://collect.pubweb.app/api/sdk/batch"
 internal const val REGISTER_URL = "https://collect.pubweb.app/api/sdk/push/register"
 internal const val UNREGISTER_URL = "https://collect.pubweb.app/api/sdk/push/unregister"
+internal const val INTERACTION_URL = "https://collect.pubweb.app/api/sdk/push/interaction"
 internal const val FID = "fid-0001-test"
+
+/** The same made-up values as the iOS tests. */
+internal const val CAMPAIGN = "7c1f3a52-0b9e-4d6a-8f21-3e5b9a7d4c10"
+internal const val DELIVERY = "e41a09b7-5d3c-4f82-9a16-0c7d2b8e6f35"
+internal const val OTHER_DELIVERY = "0b6d8e21-9c4a-4a73-b5e8-1f2a3c4d5e60"
+
+/** Shaped like the `t` PubWeb signs, 43 characters of base64url, and obviously fake. The library never reads it. */
+internal const val SIGNATURE = "FakeSignatureFakeSignatureFakeSignatureFake"
+
+/** 2025-12-13 16:00 UTC, as in analytics' own story. */
+internal const val WALL_START = 1_765_641_600_000L
 
 /** As in analytics' own story (its PIXEL). */
 internal val PIXEL = Envelope("3.4.1", "14", "pt-BR", "America/Sao_Paulo", "phone")
@@ -81,6 +93,9 @@ internal class FakeAnalytics(install: String? = newInstall()) : Analytics {
     var flushes = 0
     var watched = false
 
+    /** The `notification_open` events recorded, as (c, d). */
+    val opened = mutableListOf<Pair<String, String>>()
+
     /** What the network answers: a code, or null for no network. */
     var answer: (Call) -> Answer? = { Answer(202, null) }
     val calls = mutableListOf<Call>()
@@ -94,6 +109,14 @@ internal class FakeAnalytics(install: String? = newInstall()) : Analytics {
 
     override fun flush() {
         flushes += 1
+    }
+
+    /** Also hands each recorded open on, as the bridge does to analytics' engine (WireRecordingTest). */
+    var onOpened: (String, String) -> Unit = { _, _ -> }
+
+    override fun notificationOpened(campaign: String, delivery: String) {
+        opened += campaign to delivery
+        onOpened(campaign, delivery)
     }
 
     override fun watch(optOut: (Boolean) -> Unit, install: (String?, String?) -> Unit, state: () -> Unit) {
@@ -149,6 +172,7 @@ internal class FakeAnalytics(install: String? = newInstall()) : Analytics {
 
     val registers: List<Call> get() = calls.filter { it.path == Wire.REGISTER }
     val unregisters: List<Call> get() = calls.filter { it.path == Wire.UNREGISTER }
+    val interactions: List<Call> get() = calls.filter { it.path == Wire.INTERACTION }
 }
 
 internal class FakeSystem : PushSystem {
@@ -158,8 +182,30 @@ internal class FakeSystem : PushSystem {
     var asked: (() -> Unit)? = null
     var askedCount = 0
     override var unlocked = true
+    override var onMainThread = false
+
+    /** The channels the app made. */
+    val channels = mutableSetOf<String>()
+    var ownChannelMade = 0
+    val notices = mutableListOf<Notice>()
+
+    /** The link schemes an Activity of the app views. */
+    val viewed = mutableSetOf<String>()
 
     override fun platform(channelId: String?): Platform = platform
+
+    override fun channelExists(id: String): Boolean = id in channels
+
+    override fun makeOwnChannel() {
+        ownChannelMade += 1
+        channels += OWN_CHANNEL_ID
+    }
+
+    override fun notify(notice: Notice) {
+        notices += notice
+    }
+
+    override fun viewsLink(link: String): Boolean = link.substringBefore(':').lowercase() in viewed
 
     override fun follow(foreground: () -> Unit) {
         this.foreground = foreground
@@ -196,6 +242,8 @@ internal class FakeProvider : Provider {
 /** One phone: a folder, a clock and the engines of its successive processes. */
 internal class Lab(val directory: File = newDirectory()) {
     var now = 0L
+    /** The phone's clock: it moves with [now], and a test may also set it. */
+    var wall = WALL_START
     var work = TestWorker(this)
     var net = TestWorker(this)
     var analytics = FakeAnalytics()
@@ -216,10 +264,14 @@ internal class Lab(val directory: File = newDirectory()) {
             it.isOptedOut = before.isOptedOut
             it.isStarted = !before.isOptedOut
         }
-        val platform = system.platform
-        system = FakeSystem().also { it.platform = platform }
+        val old = system
+        system = FakeSystem().also {
+            it.platform = old.platform
+            it.channels += old.channels
+            it.viewed += old.viewed
+        }
         provider = FakeProvider()
-        return PushEngine(analytics, system, provider, Files({ folder }, { system.unlocked }), work, net)
+        return PushEngine(analytics, system, provider, Files({ folder }, { system.unlocked }), work, net, { wall + now })
     }
 
     /** A launch with everything in place: configured, analytics started on the screen, the FID given. */
@@ -229,6 +281,20 @@ internal class Lab(val directory: File = newDirectory()) {
     }
 
     fun file(name: String): File = File(folder, name)
+
+    /** A PubWeb data message as Firebase gives it: `pw` as JSON text, `title` and `body`. */
+    fun message(
+        c: String? = CAMPAIGN,
+        d: String? = DELIVERY,
+        t: String? = SIGNATURE,
+        l: String? = null,
+        title: String? = "Sale",
+        body: String? = "Today only",
+    ): Map<String, String> {
+        val pw = listOfNotNull(c?.let { "c" to it }, d?.let { "d" to it }, t?.let { "t" to it }, l?.let { "l" to it })
+            .joinToString(",", "{", "}") { (key, value) -> "\"$key\":\"$value\"" }
+        return listOfNotNull("pw" to pw, title?.let { "title" to it }, body?.let { "body" to it }).toMap()
+    }
 
     fun advance(ms: Long) {
         val end = now + ms

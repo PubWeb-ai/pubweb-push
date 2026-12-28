@@ -2,20 +2,22 @@
 
 The push library of [PubWeb](https://pubweb.ai) for your own mobile app. It gives PubWeb this device's push address,
 takes it back when the person opts out, and reports a tap on a PubWeb push, so that you can send the app's push
-notifications from the PubWeb panel. It never shows the system's notification question by itself, never reads the title
-or the body of a push, and never sets your app's notification delegate.
+notifications from the PubWeb panel. It never shows the system's notification question by itself, never keeps or sends
+the title or the body of a push (on Android it reads them only to draw the notification; on iOS, never), and never sets
+your app's notification delegate.
 
 | Platform | Install | Version | Guide |
 |---|---|---|---|
 | iOS | Swift Package Manager, product `PubWebPush` | 0.2.1 | below |
-| Android | Maven Central, `ai.pubweb:push` | 0.1.1 | [`android/README.md`](android/README.md) |
+| Android | Maven Central, `ai.pubweb:push` | 0.2.0 | [`android/README.md`](android/README.md) |
 
 It needs [PubWeb Analytics](https://github.com/PubWeb-ai/pubweb-analytics) in the same app, configured and started:
 every push call names the install that analytics created. Every call, field and answer is in
 [`CONTRACT.md`](CONTRACT.md).
 
-**Android today:** the Android library registers the device, its permission and its marketing consent. Sending pushes
-to Android devices from the PubWeb panel, drawing them and counting their opens come in a later release.
+**Android:** the Android library registers the device, its permission and its marketing consent, draws every PubWeb
+notification itself and counts the tap on one. Sending to Android devices needs the app's Firebase service account
+uploaded in the PubWeb panel (Apps › Push).
 
 ## iOS
 
@@ -180,7 +182,7 @@ definition of Device ID is "such as the device's advertising identifier, or othe
 
 ## Android
 
-Install `implementation("ai.pubweb:push:0.1.1")` next to `ai.pubweb:analytics` and your own `firebase-messaging`
+Install `implementation("ai.pubweb:push:0.2.0")` next to `ai.pubweb:analytics` and your own `firebase-messaging`
 25.1.0 or later. Setup, calls and the Google Play **Data safety** answers are in [`android/README.md`](android/README.md).
 
 ## Tests

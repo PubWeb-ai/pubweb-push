@@ -2,17 +2,22 @@ package ai.pubweb.push
 
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
+import com.google.firebase.messaging.RemoteMessage
 import java.io.File
 
 /**
- * PubWeb push for the app's own Firebase project. Needs PubWeb Analytics 0.2.0 or later in the same app,
- * configured and started, and firebase-messaging 25.1.0 or later, which the app declares itself.
+ * PubWeb push for the app's own Firebase project. Needs PubWeb Analytics 0.2.0 or later in the same app (0.3.0, its
+ * dependency, to record the open as `notification_open`), configured and started, and firebase-messaging 25.1.0 or later,
+ * which the app declares itself.
  *
  * Every call returns at once, can come from any thread and never throws: a null from Java is ignored. Disk, JSON and
- * network run on the library's own threads, never on the app's main thread. It never shows the system's notification
- * question by itself: [requestPushPermission] is the only call that can.
+ * network run on the library's own threads, never on the app's main thread; [handle] draws on Firebase's thread, before
+ * it returns. It never shows the system's notification question by itself: [requestPushPermission] is the only call that
+ * can.
  *
- * This version registers and unregisters the device. It draws no notification and counts no open yet.
+ * It registers and unregisters the device, draws every PubWeb notification ([handle]) and counts the tap on one
+ * ([notificationOpened]).
  */
 object PubWebPush {
     const val VERSION: String = SDK_VERSION
@@ -39,18 +44,19 @@ object PubWebPush {
         override fun toString(): String = id
     }
 
-    /**
-     * Kept for the notifications a later version draws. [channelId] already counts: the permission reads that channel's
-     * state when it exists.
-     */
+    /** How the library draws a PubWeb notification ([handle]). The first [configure] of a process sets them. */
     class Options @JvmOverloads constructor(
-        /** A drawable of the app; 0 = the app's icon. */
+        /** A drawable of the app, for the status bar; 0 = the app's icon. */
         val smallIcon: Int = 0,
         /** An ARGB color, or null. */
         val color: Int? = null,
-        /** A channel the app made; when it does not exist, the library's own. */
+        /**
+         * A channel the app made. When it does not exist, the library's own (`pubweb_push`, made at the first PubWeb push it
+         * draws, importance default, named by the string resource `pubweb_push_channel_name`, which the app can replace).
+         * The permission reads the state of the channel the library draws on.
+         */
         val channelId: String? = null,
-        /** What a tap opens; null = the app's launch Activity. */
+        /** What a tap opens, with the push's `pw` as extras; null = the app's launch Activity. */
         val openActivity: Class<out Activity>? = null,
     )
 
@@ -92,6 +98,59 @@ object PubWebPush {
         call(activity) { engine -> engine.requestPermission(activity) { allowed -> onResult?.onResult(allowed) } }
     }
 
+    /**
+     * True for a message PubWeb sent: a data message whose `pw` is a JSON object with a string `d`. The app hands every
+     * other message to its own code or SDK. Reads `pw` only.
+     */
+    @JvmStatic
+    fun isPubWebNotification(message: RemoteMessage?): Boolean =
+        guarded(false) { Payload.read(FirebaseMessages.data(message)[Payload.PW]) != null }
+
+    /** True for the Intent a tap on a PubWeb notification opened: it carries the push's `pw`. */
+    @JvmStatic
+    fun isPubWebNotification(intent: Intent?): Boolean = guarded(false) { intent?.getStringExtra(TapExtras.DELIVERY) != null }
+
+    /**
+     * From `onMessageReceived` of the app's own FirebaseMessagingService ([PubWebMessagingService] makes the call itself).
+     * False: not PubWeb's, the app handles it. True: PubWeb's, and the library drew it, on [Options.channelId] (or its own
+     * channel), or drew nothing: while `PubWeb.optOut()` or [pushOptOut] is in force, while notifications are not allowed,
+     * or when the title or the body is missing. It draws before it returns. Works in any process.
+     */
+    @JvmStatic
+    fun handle(context: Context?, message: RemoteMessage?): Boolean = callFor(context, false) { engine ->
+        val data = FirebaseMessages.data(message)
+        if (data.isEmpty()) false else engine.handle(data)
+    }
+
+    /**
+     * From `onCreate` and `onNewIntent` of the Activity a tap opens. Counts the open of a PubWeb push once per process (a
+     * test push, which carries no campaign, counts nothing) and returns the push's link: `http`, `https`, or a scheme an
+     * Activity of the app's own package views; else null. The app opens the link itself, with its own navigation. A tap is
+     * read once: the Intent is marked, so a recreated Activity does not count it again, and an Activity opened again from
+     * the recent apps counts nothing. Analytics' `PubWeb.notificationOpened()` stays for notifications PubWeb did not send.
+     */
+    @JvmStatic
+    fun notificationOpened(context: Context?, intent: Intent?): String? = callFor(context, null) { engine ->
+        val delivery = intent?.getStringExtra(TapExtras.DELIVERY)
+        when {
+            intent == null || delivery == null || intent.getBooleanExtra(TapExtras.READ, false) -> null
+            else -> {
+                intent.putExtra(TapExtras.READ, true)
+                if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) {
+                    null
+                } else {
+                    val push = Push(
+                        delivery = delivery,
+                        campaign = intent.getStringExtra(TapExtras.CAMPAIGN),
+                        signature = intent.getStringExtra(TapExtras.SIGNATURE),
+                        link = intent.getStringExtra(TapExtras.LINK),
+                    )
+                    engine.notificationOpened(push)
+                }
+            }
+        }
+    }
+
     /** Stops PubWeb pushes to this device, for this launch and the next ones. Works before [configure] too. */
     @JvmStatic
     fun pushOptOut(context: Context?) = call(context) { it.pushOptOut() }
@@ -125,13 +184,13 @@ object PubWebPush {
         }
 
     /** The engine exists from the first call that brings a context. */
-    private fun call(context: Context?, task: (PushEngine) -> Unit) {
-        guarded(Unit) {
-            val current = engine ?: context?.let { given ->
-                synchronized(gate) { engine ?: newEngine(given.applicationContext ?: given).also { engine = it } }
-            }
-            if (current != null) task(current)
+    private fun call(context: Context?, task: (PushEngine) -> Unit) = callFor(context, Unit, task)
+
+    private inline fun <T> callFor(context: Context?, fallback: T, task: (PushEngine) -> T): T = guarded(fallback) {
+        val current = engine ?: context?.let { given ->
+            synchronized(gate) { engine ?: newEngine(given.applicationContext ?: given).also { engine = it } }
         }
+        if (current != null) task(current) else fallback
     }
 
     private fun newEngine(context: Context): PushEngine {

@@ -1,15 +1,14 @@
 # PubWeb Push SDK — contract v1
 
-> **v1, 2026-12-24.** Register and unregister: iOS and Android from PubWebPush 0.1.0. The tap on a PubWeb push
-> (`isPubWebNotification`, `notificationOpened`, the interaction call, the opens in `outbox`): iOS from PubWebPush 0.2.0;
-> Android, with `handle`, in a later version, and every part that is Android's only is marked *(later version)*. The
-> wire and the libraries only: this contract never says how PubWeb decides.
+> **v1, 2026-12-24; Android's drawing and tap 2026-12-28.** Register and unregister: iOS and Android from PubWebPush
+> 0.1.0. The tap on a PubWeb push (`isPubWebNotification`, `notificationOpened`, the interaction call, the opens in
+> `outbox`): iOS and Android from PubWebPush 0.2.0, Android with `handle`, which draws the notification. The wire and
+> the libraries only: this contract never says how PubWeb decides.
 
 One contract for the two libraries of this repository, `ios/` (Swift: `PubWebPush`, Swift Package Manager) and
 `android/` (Kotlin: `ai.pubweb:push`, Maven Central), and the three calls they post. Both follow register and
-unregister from PubWebPush 0.1.0. iOS follows `isPubWebNotification`, `notificationOpened` and the interaction from
-0.2.0; on Android they come in a later version, with `handle`. Sending pushes to Android devices from the PubWeb panel
-also comes in a later release: today the Android library registers the device, its permission and its consent.
+unregister from PubWebPush 0.1.0, and `isPubWebNotification`, `notificationOpened` and the interaction from 0.2.0. The
+Android library also draws every PubWeb notification itself (`handle`) from 0.2.0.
 
 Push is a library of its own. It needs PubWeb Analytics (`pubweb-analytics`, with its own `CONTRACT.md`) in the same
 app, configured and started: every push call names the install that analytics created, and the push endpoints come
@@ -18,7 +17,7 @@ from the analytics endpoint.
 ## What this library is
 
 A customer puts it in their own app, next to PubWeb Analytics. It gives PubWeb the device's push address, takes it back
-when the person opts out, and reports a tap on a PubWeb push (Android: *(later version)*).
+when the person opts out, draws a PubWeb push (Android), and reports a tap on one.
 
 - It never shows the system's notification question by itself. `requestPushPermission` is the only call that can show
   it, and the app makes that call in context, after its own explanation.
@@ -26,8 +25,9 @@ when the person opts out, and reports a tap on a PubWeb push (Android: *(later v
 - A promotional push reaches a device only with `marketing_consent` true, which the app sets after the person agreed in
   the app's own screen (App Review Guideline 4.5.4). The app also offers, inside the app, a switch that stops PubWeb
   pushes (`pushOptOut` / `pushOptIn`). The library asks the person nothing itself.
-- It never reads the title or the body of a push, never writes the push address to disk, never replaces a method of the
-  app or of the system for notifications, and never sets the app's notification delegate.
+- It never writes the push address to disk, never replaces a method of the app or of the system for notifications, and
+  never sets the app's notification delegate. iOS: it never reads the title or the body of a push. Android: it reads
+  them only to draw the notification, and never writes or sends them.
 - iOS: no dependency besides PubWeb Analytics. Android: the app's own Firebase project (its `google-services.json`) and
   `firebase-messaging` 25.1.0 or later, which the app declares itself.
 - No e-mail, phone, name, IDFA, GAID, IDFV, ANDROID_ID, App Set ID or ad click id, as in analytics.
@@ -36,7 +36,9 @@ when the person opts out, and reports a tap on a PubWeb push (Android: *(later v
 
 - `install_id`: the analytics install id (analytics `CONTRACT.md`, Identity). This library mints none.
 - The address. iOS: the APNs device token as lowercase hex, two characters per byte. Android: the FCM registration
-  token or the Firebase installation id (FID), as Firebase gives it. It is opaque: never checked for length or format.
+  token or the Firebase installation id (FID), as Firebase gives it. It is opaque: the library never checks its length
+  or format. PubWeb accepts an FCM address only as printable ASCII with no spaces, at most 2,048 bytes (Firebase's
+  addresses are), and refuses any other with 422 (Answers).
   Once a process has seen an FID, a later registration token is ignored.
 - The address lives in memory only and is asked for again at every launch. iOS: the app calls
   `registerForRemoteNotifications()` at every launch and passes the token to `setPushToken`. Android: the library asks
@@ -53,9 +55,9 @@ when the person opts out, and reports a tap on a PubWeb push (Android: *(later v
 | set up, at every launch | `configure(options:)` | `configure(context, options)` |
 | the address | `setPushToken(_ token: Data)` | `onNewToken(context, token)`, `onRegistered(context, fid)` |
 | the system question | `requestPushPermission(provisional: Bool = false) async -> Bool` | `requestPushPermission(activity, onResult)` |
-| PubWeb's or not | `isPubWebNotification(_ userInfo:) -> Bool` | *(later version)* `isPubWebNotification(message)`, `isPubWebNotification(intent)` |
-| drawing it | — | *(later version)* `handle(context, message): Boolean`, `PubWebMessagingService` |
-| a tap | `notificationOpened(_ userInfo:) -> URL?` | *(later version)* `notificationOpened(context, intent): String?` |
+| PubWeb's or not | `isPubWebNotification(_ userInfo:) -> Bool` | `isPubWebNotification(message)`, `isPubWebNotification(intent)` |
+| drawing it | — | `handle(context, message): Boolean`, `PubWebMessagingService` |
+| a tap | `notificationOpened(_ userInfo:) -> URL?` | `notificationOpened(context, intent): String?` |
 | the in-app switch | `pushOptOut()`, `pushOptIn()` | `pushOptOut(context)`, `pushOptIn(context)` |
 | promotions | `setPushMarketingConsent(_ granted: Bool?)` | `setPushMarketingConsent(context, granted: Boolean?)` |
 | this install | `installId: String?` | `installId: String?` |
@@ -75,14 +77,20 @@ when the person opts out, and reports a tap on a PubWeb push (Android: *(later v
   thread, true = `authorized`; when the permission is already granted, or the system has no question to show, it gets
   the current state at once.
 - `isPubWebNotification` is true for a push PubWeb sent (Payload). The app hands every other notification to its own
-  code or SDK.
-- *(later version)* `handle` (Android): false = not PubWeb's, the app handles it. true = PubWeb's: the library drew it,
-  or chose not to (Opt-out, Payload).
+  code or SDK. Android: for a message, as `handle` decides; for an Intent, the one a tap on a PubWeb notification
+  opened.
+- `handle` (Android), from `onMessageReceived` of the app's `FirebaseMessagingService`: false = not PubWeb's, the app
+  handles it. true = PubWeb's: the library drew it, or chose not to (Opt-out, Payload). It draws on the caller's thread,
+  Firebase's own, before it returns, because the system may end the process once `onMessageReceived` has returned;
+  called on the main thread, it draws on the library's own thread.
 - `notificationOpened`, from the tap. iOS: in `userNotificationCenter(_:didReceive:withCompletionHandler:)`, for the
-  default action. Android *(later version)*: in `onCreate` and `onNewIntent` of the Activity the tap opens; a tap is
-  read once, so a recreated Activity does not count it again. It counts the open (Payload) and returns the push's link,
-  or nil/null. The app opens the link itself, with its own
-  navigation. Analytics' `PubWeb.notificationOpened()` stays for notifications PubWeb did not send.
+  default action. Android: in `onCreate` and `onNewIntent` of the Activity the tap opens; a tap is read once: the
+  library marks the Intent, so a recreated Activity does not count it again, and an Activity opened again from the
+  recent apps (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`) counts nothing and returns null. After its process ended, a
+  restored Activity gets its first Intent again, without the mark: the app calls `notificationOpened` from `onCreate`
+  only when `savedInstanceState` is null. It counts the open (Payload) and returns the push's link, or nil/null. The app
+  opens the link itself, with its own navigation. Analytics' `PubWeb.notificationOpened()` stays for notifications
+  PubWeb did not send.
 - `pushOptOut()` stops PubWeb pushes to this device, for this launch and the next ones. `pushOptIn()` allows them again
   and registers at once. Neither changes analytics or the marketing consent.
 - `setPushMarketingConsent`: true = the person agreed to promotional pushes in the app's own screen; false = no;
@@ -92,10 +100,12 @@ when the person opts out, and reports a tap on a PubWeb push (Android: *(later v
   this launch.
 - `status`: below. `version` / `VERSION`: this library's version, sent as `sdk_version`.
 
-Every call returns at once, can come from any thread and never throws (Android: a `null` from Java is ignored).
-`pushOptOut`, `pushOptIn` and `setPushMarketingConsent` work before `configure` too and reach the disk at once. Nothing
-of this library (disk, JSON, network) runs on the app's main thread. Android with more than one process: only the main
-process registers and sends; `handle` works in any process. In another process `pushOptOut`, `pushOptIn` and
+Every call returns at once, can come from any thread and never throws (Android: a `null` from Java is ignored), except
+that Android's `handle` draws before it returns. `pushOptOut`, `pushOptIn` and `setPushMarketingConsent` work before
+`configure` too and reach the disk at once. Nothing of this library (disk, JSON, network) runs on the app's main thread;
+Android's `handle` and `isPubWebNotification(message)` read `pw` on the caller's thread, Firebase's own for a message.
+Android with more than one process: only the main process registers and sends, and counts a tap; `handle` works in any
+process. In another process `pushOptOut`, `pushOptIn` and
 `setPushMarketingConsent` write their file, and the main process sends what they owe at its next `configure`.
 Android: `PubWebMessagingService` is open. The app declares it in its manifest with Firebase's messaging action, or
 forwards `handle`, `onNewToken` and `onRegistered` from its own messaging service.
@@ -191,7 +201,13 @@ Permission values:
   every second. Only `pushOptIn()` removes it.
 - What the person sees. iOS: this library has no part in showing a push, so pushes stop once the unregister has been
   accepted, and one sent before that can still appear. Android: the library draws every PubWeb notification itself and
-  draws none while `PubWeb.optOut()` or `pushOptOut()` is in force, also before the unregister is accepted.
+  draws none while `PubWeb.optOut()` or `pushOptOut()` is in force, also before the unregister is accepted. It reads
+  that in any process, also one woken only for the push: `pushOptOut()` or `pushOptIn()` of the process, else
+  `push_opted_out`; analytics' opt-out, once analytics knows it in the process; and its own files, which hold what the
+  main process heard: it draws nothing while the unregister of the install in `registered` waits in `outbox` (an opt-out
+  always owes that one), nor while `registered` names no install (no register has left this device since its last
+  unregister left `outbox`). An older install's unregister still waiting says nothing about the register after it. So a
+  push that arrives late, after its unregister was accepted, is not drawn either.
 
 ## reset()
 
@@ -214,8 +230,8 @@ Permission values:
 ## Payload the library reads
 
 - iOS: `userInfo["pw"]`, a dictionary of strings. The alert itself (`aps`) is never read.
-- Android *(later version)*: a data message with `pw` (the same object, as JSON text), `title` and `body`. Nothing else
-  is read.
+- Android: a data message, which PubWeb sends with priority high, with `pw` (the same object, as JSON text), `title` and
+  `body`. Nothing else is read.
 
 ```json
 {"aps": {"alert": {"title": "…", "body": "…"}}, "pw": {"d": "uuid", "c": "uuid", "t": "…", "l": "https://…"}}
@@ -228,21 +244,27 @@ Permission values:
 | `t` | the signature of this delivery: opaque, never read, sent back unchanged | with `c` |
 | `l` | the link the push opens | when the send has one |
 
-- A push is PubWeb's when `pw` has a string `d`.
+- A push is PubWeb's when `pw` has a string `d`. Android: when `pw` is one JSON object with a string `d`; anything else,
+  broken JSON included, is not PubWeb's, and `handle` returns false.
 - `c` and `d` are lowercase UUIDs. `t` is a non-empty string. Keys the library does not know are ignored.
 - An open counts when `pw` has `c`, `d` and `t` in those forms: the library posts the interaction (Wire) and records
   analytics' `notification_open` with props `c` and `d`. Otherwise, as for a test push, which carries `d` only, it posts
-  and records nothing. A push counts once per process; a second tap on it counts nothing more.
+  and records nothing. A push counts once per process; a second tap on it counts nothing more. Android records
+  `notification_open` through the bridge call of PubWeb Analytics 0.3.0 (level 2, Versions); with an older analytics
+  the open is counted through the interaction only, never through the app's `PubWeb.notificationOpened()`.
 - An open waits, in memory, for analytics to start in this launch. With analytics not started in the launch, or opted
   out, it is dropped. Opens count whether or not `pushOptOut()` is in force: measurement follows analytics' consent.
 - The link is returned, counted or not, when its scheme is `http` or `https`, or a scheme the app itself declares (iOS:
   its `CFBundleURLTypes`; Android: an Activity of the app's own package views it). Anything else, a relative link, or
   none: nil/null.
-- Android *(later version)*, `handle`: the library draws `title` and `body` on `Options.channelId` when that channel exists, otherwise on
-  its own channel (made at the first PubWeb push, with a name the app can change), with `Options.smallIcon` (the app's
-  icon when unset). A tap opens `Options.openActivity` (the app's launch Activity when unset) with the push's `pw`. It
-  draws nothing, and still returns true, while `PubWeb.optOut()` or `pushOptOut()` is in force, while the permission is
-  not `authorized`, or when `title` or `body` is missing.
+- Android, `handle`: the library draws `title` and `body` on `Options.channelId` when that channel exists, otherwise on
+  its own channel, `pubweb_push` (made at the first PubWeb push it draws and never before, importance default, named by
+  the string resource `pubweb_push_channel_name`, which the app can replace), with `Options.smallIcon` (the app's icon
+  when unset or not drawable) and `Options.color`; one notification per delivery, gone once tapped. A tap opens
+  `Options.openActivity` (the app's launch Activity when unset; with neither, the notification has no tap) with the
+  push's `pw` as string extras. It draws nothing, and still returns true, while `PubWeb.optOut()` or `pushOptOut()` is
+  in force (Opt-out, What the person sees), while the permission is not `authorized`, while its folder cannot be read,
+  or when `title` or `body` is missing or blank.
 
 ## Wire
 
@@ -311,7 +333,9 @@ order shown.
 Tests record the bodies they send to the file named by `PUBWEB_PUSH_WIRE_OUT`, a variable of their own, so a push
 recording never mixes with an analytics one: a JSON array of
 `{"path": "push/register" | "push/unregister" | "push/interaction", "body": …}`,
-each body as it was sent.
+each body as it was sent. The story, on both platforms: a register, one tap on a PubWeb push (the interaction),
+`pushOptOut()`'s unregister, and last the analytics batch that carries the tap's `notification_open` with `c` and `d`
+(`"path": "sdk/batch"`), sent by PubWeb Analytics' own engine through the call the bridge makes.
 
 ## Answers
 
@@ -394,7 +418,8 @@ analytics' own folder, which this library never touches. Not in backups.
 
 Each write replaces its file whole. iOS: the files are readable from the first unlock on; `push_opted_out` has no file
 protection, so it can be written before. Any other file in the folder (one a kill left in the middle of a write) is
-deleted when the folder opens. The folder is made at the first write: a launch with nothing to keep writes nothing.
+deleted when the folder opens (Android: by the main process; drawing a push in any process only reads). The folder is
+made at the first write: a launch with nothing to keep writes nothing.
 While the folder cannot be read (the phone is still locked after a reboot), the library sends nothing and tries again
 at the next foreground. The address, the title and the body are never written.
 
@@ -402,7 +427,8 @@ at the next foreground. The address, the title and the body are never written.
 
 - Each library has its own version. This contract is v1: `"v": 1` in every body.
 - PubWebPush needs PubWeb Analytics with push support at level 1 or above. PubWeb Analytics 0.2.0 is level 1; 0.1.x has
-  none.
+  none. Android: analytics 0.3.0 is level 2, whose `notificationOpened(campaign, delivery)` records the open's
+  `notification_open`; Android PubWebPush 0.2.0 depends on analytics 0.3.0, and with level 1 it does everything else.
 - The library reads the level from the analytics library while the app runs, never from a number copied when it was
   built.
 - Below the level it needs, the library sends nothing, writes one line to the system log
@@ -431,4 +457,5 @@ its own documentation; the README quotes it.
 Provisional authorization (iOS only) is a permission, not a level: `requestPushPermission(provisional: true)` asks for
 it, the register then sends `provisional`, and a PubWeb send includes those devices unless the send is set to leave them
 out. No Notification Service Extension is needed in this version.
-Android has none of these choices for PubWeb: every PubWeb push is a data message the library draws (`handle`).
+Android has none of these choices for PubWeb: every PubWeb push is a data message with priority high, which the library
+draws (`handle`).
