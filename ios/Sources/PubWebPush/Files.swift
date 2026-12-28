@@ -32,6 +32,8 @@ struct Files: Sendable {
     private static let names: Set = [optedOut, consent, outbox, registered, previous]
 
     let root: URL
+    /// Writes one whole file. The tests stand a full disk in for it.
+    var writeData: @Sendable (Data, URL, Data.WritingOptions) throws -> Void = { try $0.write(to: $1, options: $2) }
 
     static func production() -> Files {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -73,7 +75,7 @@ struct Files: Sendable {
     /// Replaces the file whole. Readable from the first unlock on, whatever the app's own default is.
     func write(_ name: String, _ data: Data) throws {
         try makeFolder()
-        try data.write(to: url(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try writeData(data, url(name), [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func write<Value: Encodable>(_ name: String, json value: Value) throws {

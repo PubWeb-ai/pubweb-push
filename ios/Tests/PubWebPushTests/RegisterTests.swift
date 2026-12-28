@@ -21,7 +21,7 @@ final class RegisterTests: XCTestCase {
         XCTAssertEqual(body.filter { $0.key != "marketing_consent" } as? [String: AnyHashable], [
             "k": appKey, "v": 1, "install_id": phone.install, "platform": "ios", "provider": "apns", "address_type": "apns",
             "address": deviceTokenHex, "env": "production", "permission": "authorized", "app_version": "3.4.1",
-            "sdk_version": "0.2.0", "os_version": "18.2", "locale": "pt-BR", "timezone": "America/Sao_Paulo",
+            "sdk_version": "0.2.1", "os_version": "18.2", "locale": "pt-BR", "timezone": "America/Sao_Paulo",
             "device_type": "phone",
         ])
         XCTAssertTrue(body["marketing_consent"] is NSNull, "always present: null = not asked")
@@ -31,7 +31,7 @@ final class RegisterTests: XCTestCase {
         XCTAssertTrue(text.contains(#""timezone":"America/Sao_Paulo""#), text)
         XCTAssertEqual(deviceTokenHex.count, 64)
         XCTAssertEqual(deviceTokenHex, deviceTokenHex.lowercased())
-        XCTAssertEqual(PubWebPush.version, "0.2.0")
+        XCTAssertEqual(PubWebPush.version, "0.2.1")
     }
 
     func testTheEnvironmentComesFromTheProfileUnlessTheAppSetsIt() {
@@ -384,7 +384,7 @@ final class RegisterTests: XCTestCase {
         engine.pushOptIn()
         phone.settle()
         XCTAssertEqual(engine.status, .incompatible)
-        XCTAssertEqual(phone.system.lines.value, ["PubWebPush 0.2.0 needs PubWeb Analytics 0.2.0 or later"], "one line")
+        XCTAssertEqual(phone.system.lines.value, ["PubWebPush 0.2.1 needs PubWeb Analytics 0.2.0 or later"], "one line")
         XCTAssertEqual(phone.transport.paths, [])
         XCTAssertFalse(phone.analytics.isWatched)
     }

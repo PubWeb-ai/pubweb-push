@@ -75,7 +75,7 @@ class CompatibilityTest {
         engine.pushOptIn()
         assertEquals(Status.INCOMPATIBLE, engine.status)
         assertNull(engine.installId)
-        assertEquals(listOf("PubWebPush 0.1.0 needs PubWeb Analytics 0.2.0 or later"), lab.system.logs)
+        assertEquals(listOf("PubWebPush 0.1.1 needs PubWeb Analytics 0.2.0 or later"), lab.system.logs)
         assertEquals(1, absent.levelReads)
         assertEquals(0, absent.touches)
         assertEquals(0, lab.provider.asks)
@@ -107,7 +107,7 @@ class CompatibilityTest {
         lab.analytics.optOut()
         assertEquals(Status.PROVIDER_MISSING, engine.status)
         assertTrue(lab.analytics.calls.isEmpty())
-        assertEquals(listOf("PubWebPush 0.1.0 needs firebase-messaging 25.1.0 or later"), lab.system.logs)
+        assertEquals(listOf("PubWebPush 0.1.1 needs firebase-messaging 25.1.0 or later"), lab.system.logs)
     }
 
     @Test
@@ -141,7 +141,7 @@ class CompatibilityTest {
 
     @Test
     fun `should name its version and the contract's status ids`() {
-        assertEquals("0.1.0", PubWebPush.VERSION)
+        assertEquals("0.1.1", PubWebPush.VERSION)
         assertEquals(
             listOf(
                 "incompatible", "provider_missing", "not_configured", "analytics_opted_out", "push_opted_out",

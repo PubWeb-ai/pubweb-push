@@ -1,6 +1,6 @@
 package ai.pubweb.push
 
-internal const val SDK_VERSION = "0.1.0"
+internal const val SDK_VERSION = "0.1.1"
 
 /** The channel the library draws on when the app names none or the one it names does not exist. Made at the first push. */
 internal const val OWN_CHANNEL_ID = "pubweb_push"

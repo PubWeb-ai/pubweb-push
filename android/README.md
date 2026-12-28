@@ -1,6 +1,6 @@
 # PubWeb Push for Android
 
-Version 0.1.0, package `ai.pubweb.push`. The rules for both platforms are in [`../CONTRACT.md`](../CONTRACT.md); this
+Version 0.1.1, package `ai.pubweb.push`. The rules for both platforms are in [`../CONTRACT.md`](../CONTRACT.md); this
 file covers what is Android's own.
 
 **What this version does, and what it does not do yet.** It is the register side: it gives PubWeb the device's FCM
@@ -16,7 +16,7 @@ minSdk 24. From Maven Central, next to PubWeb Analytics, with your app's own Fir
 ```kotlin
 dependencies {
     implementation("ai.pubweb:analytics:0.2.0")
-    implementation("ai.pubweb:push:0.1.0")
+    implementation("ai.pubweb:push:0.1.1")
     implementation("com.google.firebase:firebase-messaging:25.1.2")   // your own, 25.1.0 or later
 }
 ```

@@ -5,6 +5,13 @@ Each platform has its own version. The first public release is iOS 0.2.0 (Swift 
 
 ## iOS
 
+### 0.2.1
+
+- Fixed: when the phone could not save a withdrawn marketing consent (a full disk, for example), the earlier "yes"
+  stayed on the device and a later launch could read it back as granted. The library now deletes the old answer at
+  once, so a later launch reads "not asked", and tries again every second until the latest answer is saved. The same
+  holds for the consent that `PubWeb.reset()` deletes.
+
 ### 0.2.0
 
 - The tap on a PubWeb push: `isPubWebNotification`, `notificationOpened` (returns the push's link), the
@@ -19,6 +26,13 @@ Each platform has its own version. The first public release is iOS 0.2.0 (Swift 
   `setPushMarketingConsent`, `pushOptOut`, `pushOptIn`, `installId`, `status`.
 
 ## Android
+
+### 0.1.1
+
+- Fixed: when the phone could not save a withdrawn marketing consent (a full disk, for example), the earlier "yes"
+  stayed on the device and a later launch could read it back as granted. The library now deletes the old answer at
+  once, so a later launch reads "not asked", and tries again every second until the latest answer is saved. The same
+  holds for the consent that `PubWeb.reset()` deletes.
 
 ### 0.1.0
 

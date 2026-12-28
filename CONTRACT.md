@@ -379,7 +379,9 @@ iOS: `Library/Application Support/<bundle>.pubweb-push/`. Android: `context.noBa
 analytics' own folder, which this library never touches. Not in backups.
 
 - `push_opted_out`: exists = `pushOptOut()` is in force.
-- `consent`: `true` or `false`; absent = not asked.
+- `consent`: `true` or `false`; absent = not asked. A value that cannot be written is tried again every second until
+  the latest one is stored; a withdrawal (`false`, or not asked) that cannot be written deletes the file first, so a
+  later launch reads not asked, never an earlier `true`.
 - `outbox`: the unregisters and opens waiting for an answer, each with its install id, key and
   endpoint; an unregister also with the number of processes it was sent in (the second send after a cut register counts
   as one more) and of those answered 404 (Answers); an open also with `c`, `d`, `t` and the time of the tap. Whether a

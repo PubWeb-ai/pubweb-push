@@ -306,7 +306,16 @@ final class Phone {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    var files: Files { Files(root: folder) }
+    /// The files that cannot be written, as on a full disk: deleting one still works.
+    let fullDisk = Shared<Set<String>>([])
+
+    var files: Files {
+        let full = fullDisk
+        return Files(root: folder) { data, url, options in
+            if full.value.contains(url.lastPathComponent) { throw CocoaError(.fileWriteOutOfSpace) }
+            try data.write(to: url, options: options)
+        }
+    }
 
     /// A new process: the engine before it is simply forgotten, as in a kill. By default the app comes to the screen
     /// with analytics configured and started, and passes its token.

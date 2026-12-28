@@ -65,6 +65,8 @@ final class Engine: @unchecked Sendable {
     private var consent: Bool?
     /// Set in this process: the file follows it, also when it could only be written later.
     private var consentSet = false
+    /// A consent write failed and waits for its next try: one chain of tries, which writes the latest value.
+    private var consentRetry = false
     private var loaded = false
     private var outbox: [Unregister] = []
     /// The counted taps waiting for an answer, oldest first. They share `outbox`'s file.
@@ -712,11 +714,23 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// The latest consent, tried again every second while it fails. A withdrawal (`false`, or not asked) that cannot be
+    /// written deletes the old file, so that a later launch reads "not asked", never a stale `true`.
     private func writeConsent() {
+        let stored: Bool
         if let consent {
-            try? files.write(Files.consent, Data((consent ? "true" : "false").utf8))
+            stored = (try? files.write(Files.consent, Data((consent ? "true" : "false").utf8))) != nil
+            if !stored, !consent { files.remove(Files.consent) }
         } else {
-            files.remove(Files.consent)
+            stored = files.remove(Files.consent)
+        }
+        guard !stored, !consentRetry else { return }
+        consentRetry = true
+        delay(1) {
+            self.later {
+                self.consentRetry = false
+                self.writeConsent()
+            }
         }
     }
 

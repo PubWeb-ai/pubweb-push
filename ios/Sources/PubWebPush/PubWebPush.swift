@@ -4,7 +4,7 @@ import Foundation
 /// happens on the library's own queue. It needs PubWeb Analytics 0.2.0 or later in the same app, configured and started.
 public enum PubWebPush {
     /// This library's version, sent as `sdk_version`.
-    public static let version = "0.2.0"
+    public static let version = "0.2.1"
 
     public struct Options: Sendable {
         /// Which APNs environment the token belongs to.

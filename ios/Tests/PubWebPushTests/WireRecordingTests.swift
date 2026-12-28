@@ -33,7 +33,7 @@ final class WireRecordingTests: XCTestCase {
         XCTAssertEqual(register.filter { $0.key != "install_id" } as? [String: AnyHashable], [
             "k": appKey, "v": 1, "platform": "ios", "provider": "apns", "address_type": "apns", "address": deviceTokenHex,
             "env": "production", "permission": "authorized", "marketing_consent": true, "app_version": "3.4.1",
-            "sdk_version": "0.2.0", "os_version": "18.2", "locale": "pt-BR", "timezone": "America/Sao_Paulo",
+            "sdk_version": "0.2.1", "os_version": "18.2", "locale": "pt-BR", "timezone": "America/Sao_Paulo",
             "device_type": "phone",
         ])
         XCTAssertEqual(deviceTokenHex.range(of: "^[0-9a-f]{64}$", options: .regularExpression)?.isEmpty, false)

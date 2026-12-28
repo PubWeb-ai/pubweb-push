@@ -45,6 +45,8 @@ internal class PushEngine(
     private var consent: Boolean? = null
     /** Set in this process: the file follows memory, also when it could only be written later. */
     private var consentSet = false
+    /** A consent write failed and waits for its next try: one chain of tries, which writes the latest value. */
+    private var consentRetry = false
     private var loaded = false
     private val outbox = mutableListOf<Unregister>()
     private var registered: Target? = null
@@ -194,7 +196,7 @@ internal class PushEngine(
     fun setConsent(granted: Boolean?) = onWork {
         consent = granted
         consentSet = true
-        files.writeConsent(granted)
+        writeConsent()
         next()
     }
 
@@ -232,7 +234,7 @@ internal class PushEngine(
         if (old != null && old != new) {
             consent = null
             consentSet = true
-            files.writeConsent(null)
+            writeConsent()
         }
         moved()
     }
@@ -592,7 +594,7 @@ internal class PushEngine(
         previous.clear()
         previous += found.previous
         asked = asked || found.asked
-        if (consentSet) files.writeConsent(consent) else consent = found.consent
+        if (consentSet) writeConsent() else consent = found.consent
         val choice = synchronized(gate) {
             fileOptedOut = found.optedOut
             choice
@@ -607,6 +609,24 @@ internal class PushEngine(
     private fun writeOptOut() {
         if (synchronized(gate) { choice } != true) return
         if (!files.mark(Files.OPTED_OUT)) work.schedule(RETRY_WRITE_MS) { guarded { writeOptOut() } }
+    }
+
+    /**
+     * The latest consent, tried again every second while it fails. A withdrawal (false, or not asked) that cannot be
+     * written deletes the old file, so that a later launch reads "not asked", never a stale true.
+     */
+    private fun writeConsent() {
+        val value = consent
+        if (files.writeConsent(value)) return
+        if (value != true) files.remove(Files.CONSENT)
+        if (consentRetry) return
+        consentRetry = true
+        work.schedule(RETRY_WRITE_MS) {
+            guarded {
+                consentRetry = false
+                writeConsent()
+            }
+        }
     }
 
     private fun saveOutbox() {

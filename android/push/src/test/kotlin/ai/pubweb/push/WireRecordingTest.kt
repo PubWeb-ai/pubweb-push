@@ -26,7 +26,7 @@ class WireRecordingTest {
         assertEquals(
             """{"k":"$KEY","v":1,"install_id":"$install","platform":"android","provider":"fcm","address_type":"fcm_fid",""" +
                 """"address":"$FID","permission":"authorized","marketing_consent":true,"app_version":"3.4.1",""" +
-                """"sdk_version":"0.1.0","os_version":"14","locale":"pt-BR","timezone":"America/Sao_Paulo",""" +
+                """"sdk_version":"0.1.1","os_version":"14","locale":"pt-BR","timezone":"America/Sao_Paulo",""" +
                 """"device_type":"phone"}""",
             calls[0].body,
         )
